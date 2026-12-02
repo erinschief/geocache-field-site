@@ -1,11 +1,14 @@
 """Synthetic regressions for import, portable data, stage editing and media."""
+import base64
 import functools
+import gzip
+import json
 import http.server
 import os
 import threading
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from test_plan_map import ROOT, QuietServer
 
 FIXTURE = {
@@ -42,6 +45,71 @@ FIXTURE = {
     "private_envelope_field": "Do not include in scoped export",
 }
 
+
+
+def check_image_backups(page):
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jLZkAAAAASUVORK5CYII="
+    )
+    host = "https://listing-images.example/"
+    page.route(host + "**", lambda route: route.fulfill(
+        body=png, content_type="image/png",
+        headers={"Access-Control-Allow-Origin": "*" if "/allowed" in route.request.url else "https://other.example"},
+    ))
+    page.evaluate("""host => {
+        C('GCAUDIT').images.push(
+            {id:'downloadable',url:host+'allowed.png',name:'Downloadable'},
+            {id:'second-download',url:host+'allowed-2.png',name:'Second downloadable'},
+            {id:'blocked',url:host+'blocked.png',caption:'Keep this caption'},
+            {id:'temporary-image',name:'Temporary image'}
+        );
+        DB.mediaArchive.push({id:'archive-download',url:host+'allowed-archive.png'});
+        UI.tab='data';render();
+    }""", host)
+    assert page.evaluate("""url => new Promise(resolve => {
+        const img = new Image();
+        img.onload = () => resolve(true); img.onerror = () => resolve(false); img.src = url;
+    })""", host + "blocked.png")
+    page.get_by_role("button", name="Check offline images").click()
+    expect(page.locator("#offline-status")).to_contain_text("1 saved on this device · 1 temporary · 5 missing")
+    page.get_by_role("button", name="Save images offline").click()
+    expect(page.locator("#offline-status")).to_contain_text("5 saved on this device · 0 temporary · 2 missing")
+    initial = page.evaluate("buildSaveFull('all', true)")
+    assert initial["portability"]["included_count"] == 5
+    assert {im["id"] for im in initial["portability"]["missing_images"]} == {"blocked", "other-image"}
+    page.get_by_text("Images that need attention (2)").click()
+    page.locator('[data-offline-file="blocked"]').set_input_files(
+        {"name": "saved.png", "mimeType": "image/png", "buffer": png}
+    )
+    expect(page.locator("#offline-status")).to_contain_text("6 saved on this device · 0 temporary · 1 missing")
+    with page.expect_download() as export:
+        page.get_by_role("button", name="Download compressed full backup").click()
+    backup = export.value.path().read_bytes()
+    full = json.loads(gzip.decompress(backup))
+    blocked = next(im for im in full["caches"][0]["images"] if im["id"] == "blocked")
+    assert blocked["caption"] == "Keep this caption" and blocked["url"] == host + "blocked.png"
+    assert base64.b64decode(blocked["data"].split(",")[1]) == png
+    assert len(full["portability"]["missing_images"]) == 1
+    assert page.evaluate("""async () => {
+        const pack = await buildImagePack('all');
+        return pack.images.some(im => im.id === 'archive-download') &&
+            pack.images.some(im => im.id === 'temporary-image') && pack.missing.length === 1;
+    }""")
+    # Confirm the bytes survive a reload and a full import into fresh browser storage.
+    page.reload()
+    assert page.evaluate("async () => Boolean(await imgGetStored('blocked'))")
+    restored = page.context.browser.new_context()
+    try:
+        copy = restored.new_page()
+        copy.route("**/*", lambda route: route.continue_() if route.request.url.startswith(page.url) else route.abort())
+        copy.goto(page.url)
+        assert copy.evaluate("""async backup => {
+            const imported = await importSave(JSON.stringify(backup), {mode:'replace',dest:'file'});
+            return imported.ok && Boolean(await imgGetStored('blocked')) &&
+                Boolean(await imgGetStored('archive-download'));
+        }""", full)
+    finally:
+        restored.close()
 
 def run(browser, origin, width):
     context = browser.new_context(viewport={"width": width, "height": 844})
@@ -118,6 +186,7 @@ def run(browser, origin, width):
         const stored=await imgPut('audit-image',blob);
         return ok===false&&inMemory&&notStored&&stored===true;
     }""")
+    check_image_backups(page)
     page.evaluate("UI.tab='data';render()")
     page.get_by_role("button", name="Erase everything in this browser").click()
     page.get_by_role("button", name="Tap again to erase everything").click()
@@ -138,4 +207,4 @@ if __name__ == "__main__":
             browser.close()
     finally:
         server.shutdown()
-    print("PASS: waypoint preservation, stage identity, scoped export, import validation, render cache and media reset")
+    print("PASS: waypoint preservation, stage identity, scoped export, import validation, render cache, offline image backup and media reset")
