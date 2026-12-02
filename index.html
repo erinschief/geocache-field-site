@@ -398,6 +398,14 @@ button.danger:hover,.btn.danger:hover,.vwtools button.danger:hover,.mpop button.
 const KEY = 'gfs2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, m => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[m]));
+const safeWebURL = value => {
+  try { const url = new URL(String(value || '')); return ['http:', 'https:'].includes(url.protocol) ? String(value).trim() : ''; } catch (_) { return ''; }
+};
+const safeImportId = (value, label, pattern = /^[A-Za-z0-9_.:-]+$/) => {
+  const id = String(value);
+  if (!pattern.test(id) || ['__proto__','constructor','prototype'].includes(id.toLowerCase())) throw Error('Invalid '+label+' identifier: '+id);
+  return id;
+};
 const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+[^\s<.,;:)!?])/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
 const TYPES = {Traditional: '🟢', Multi: '🟠', Puzzle: '🧩', EarthCache: '🌍', 'Letterbox Hybrid': '📮', Wherigo: '🧭', Event: '📅', 'Mega-Event': '🎪', Virtual: '🌐', Webcam: '📷', 'Adventure Lab': '📍', Other: '❓'};
 const emo = t => TYPES[t] || '❓';
@@ -599,11 +607,11 @@ function normQuestions(arr) {
     if (!prompt && !title && !instructions && type !== 'image') return;
     let id = typeof o.id === 'string' && o.id && !seen.has(o.id) ? o.id : 'q' + (i + 1);
     while (seen.has(id)) id = 'q' + uid();
-    seen.add(id);
+    safeImportId(id, 'question'); seen.add(id);
     const n = String(o.n != null ? o.n : o.label != null ? o.label : '').trim().replace(/[.):]+$/, '');
     const options = Array.isArray(o.options) ? o.options.filter(x => x && x.text).map(x => ({label: String(x.label || ''), text: String(x.text)})) : [];
     const answerFields = (Array.isArray(o.answerFields) ? o.answerFields : Array.isArray(o.answer_fields) ? o.answer_fields : []).map((f, j) => typeof f === 'string' ? {id: 'a' + (j + 1), label: f, type: 'text', unit: '', placeholder: ''} : ({
-      id: String(f.id || 'a' + (j + 1)), label: String(f.label || f.prompt || 'Answer ' + (j + 1)), type: String(f.type || 'text'), unit: String(f.unit || ''), placeholder: String(f.placeholder || '')
+      id: safeImportId(f.id || 'a' + (j + 1), 'answer field'), label: String(f.label || f.prompt || 'Answer ' + (j + 1)), type: String(f.type || 'text'), unit: String(f.unit || ''), placeholder: String(f.placeholder || '')
     }));
     out.push(Object.assign({}, o, {id, n, prompt, title, type, location, context, instructions, options, answerFields}));
   });
@@ -611,13 +619,17 @@ function normQuestions(arr) {
 }
 function normStages(arr) {
   if (!Array.isArray(arr)) return [];
-  return arr.map((s, i) => ({...s,
-    id: String(s.id || 's' + (i + 1)), title: String(s.title || 'Stage ' + (i + 1)), note: String(s.note || ''), desc: String(s.desc || ''),
+  const seen = new Set();
+  return arr.map((s, i) => {
+    const id = safeImportId(s.id || 's' + (i + 1), 'stage');
+    if (seen.has(id)) throw Error('Duplicate stage identifier: '+id); seen.add(id);
+    return {...s,
+    id, title: String(s.title || 'Stage ' + (i + 1)), note: String(s.note || ''), desc: String(s.desc || ''),
     inputs: (Array.isArray(s.inputs) ? s.inputs : []).map(d => ({...d, id: String(d.id || d.L || d.letters || ''), l: String(d.l || d.label || ''), L: String(d.L || d.letters || '').toUpperCase(), date: !!d.date, num: !!d.num, kind: String(d.kind || (d.text ? 'text' : '')), ph: String(d.ph || '')})),
     choices: (Array.isArray(s.choices) ? s.choices : []).map((d, j) => ({id: String(d.id || 'c' + (j + 1)), label: String(d.label || d.answer || 'Option ' + (j + 1)), coords: String(d.coords || ''), note: String(d.note || '')})).filter(d => d.coords),
     N: String(s.N || ''), S: String(s.S || ''), W: String(s.W || ''), E: String(s.E || ''), coords: String(s.coords || ''),
     finalDetails: String(s.finalDetails || s.final_details || s.hide || s.hide_details || ''),
-    checker: (Array.isArray(s.checker) ? s.checker : s.checker ? [s.checker] : []).map(x => typeof x === 'string' ? {label: /certitude/i.test(x) ? 'Certitude' : 'Coordinate checker', url: x} : ({label: String(x.label || 'Coordinate checker'), url: String(x.url || '')})).filter(x => x.url)}));
+    checker: (Array.isArray(s.checker) ? s.checker : s.checker ? [s.checker] : []).map(x => typeof x === 'string' ? {label: /certitude/i.test(x) ? 'Certitude' : 'Coordinate checker', url: x} : ({label: String(x.label || 'Coordinate checker'), url: String(x.url || '')})).filter(x => x.url)}; });
 }
 const KNOWN = new Set(['code', 'gc', 'gc_code', 'name', 'title', 'type', 'cache_type', 'url', 'link', 'owner', 'coords', 'coords_text', 'coordinates', 'lat', 'lon', 'd', 't', 'difficulty', 'terrain', 'size', 'description', 'logging', 'logging_section', 'logging_requirements', 'photo', 'photo_required', 'photo_note', 'policy', 'policy_notes', 'questions', 'tasks', 'stages', 'checker', 'waypoints', 'images', 'hint', 'links', 'personal_note', 'personal_notes', 'auto_stages', 'extra', 'imported', 'source_record', 'stage_layout_version','owner_answers_required']);
 let IMG_SINK = [];     // data-URL images found while importing; stored in IndexedDB after a successful import
@@ -642,9 +654,10 @@ function normWaypoints(arr) {
   return arr.map(w => {
     if (typeof w === 'string') w = {text: w};
     if (!w || typeof w !== 'object') return null;
-    const o = {prefix: String(w.prefix || ''), name: String(w.name || ''), type: String(w.type || ''), code: String(w.code || w.lookup || ''), note: String(w.note || ''), text: String(w.text || '')};
+    const o = {...w, prefix: String(w.prefix || ''), name: String(w.name || ''), type: String(w.type || ''), code: String(w.code || w.lookup || ''), note: String(w.note || w.description || ''), text: String(w.text || '')};
     let lat = typeof w.lat === 'number' ? w.lat : null, lon = typeof w.lon === 'number' ? w.lon : null;
     if (lat == null || lon == null) { const p = parseLoc(String(w.coords || w.coordinates || o.text)); if (p) { lat = p[0]; lon = p[1]; } }
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat)>90 || Math.abs(lon)>180) lat=lon=null;
     o.lat = lat; o.lon = lon; if (w.stage != null && w.stage !== '') o.stage = String(w.stage);
     return (o.name || o.text || o.note || lat != null) ? o : null;
   }).filter(Boolean);
@@ -672,9 +685,11 @@ function normalizeRecord(x, keyHint) {
   if (!code) { const m = (url0 + ' ' + str(x.description)).match(/\bGC[0-9A-Z]{2,7}\b/i); if (m) code = m[0].toUpperCase(); }
   if (!code && !name) return null;
   if (!code) code = 'X' + hash(name);
+  safeImportId(code, 'cache', /^[A-Z0-9_-]+$/);
   const coords = str(x.coords || x.coords_text || x.coordinates);
   let lat = typeof x.lat === 'number' ? x.lat : null, lon = typeof x.lon === 'number' ? x.lon : null;
   if ((lat == null || lon == null) && coords) { const p = parseLoc(coords); if (p) { lat = p[0]; lon = p[1]; } }
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat)>90 || Math.abs(lon)>180) lat=lon=null;
   let photo = {status: 'unknown', evidence: []};      // 'unknown' = nobody has checked the listing for a photo requirement yet
   if (typeof x.photo === 'string') photo.status = x.photo;
   else if (x.photo && typeof x.photo === 'object') photo = {status: str(x.photo.status) || 'none', evidence: [].concat(x.photo.evidence || [])};
@@ -702,11 +717,29 @@ function normalizeRecord(x, keyHint) {
   rec.source_record = structuredClone(x.source_record || x); delete rec.source_record.source_record; (rec.source_record.images || []).forEach(im => { if (im && typeof im === 'object') delete im.data; });
   return rec;
 }
+// Match only unambiguous stable waypoint identifiers. Never collapse distinct
+// entries solely because they share coordinates or a generic name.
+function mergeWaypoints(previous, incoming) {
+  const out = previous.slice();
+  for (const w of incoming) {
+    let index = out.findIndex(x => JSON.stringify(x) === JSON.stringify(w));
+    if (index < 0) for (const key of ['id','code','prefix','name']) {
+      const value = w[key]; if (!value) continue;
+      const hits = out.map((x,i)=>({x,i})).filter(({x})=>x[key]===value &&
+        !['id','code','prefix'].some(k=>k!==key && x[k] && w[k] && x[k]!==w[k]) &&
+        (key!=='name' || x.lat==null || w.lat==null || (x.lat===w.lat && x.lon===w.lon)));
+      if (hits.length===1 && incoming.filter(x=>x[key]===value).length===1) { index=hits[0].i; break; }
+    }
+    if (index<0) out.push(w);
+    else out[index]={...out[index],...Object.fromEntries(Object.entries(w).filter(([,v])=>v!==null&&v!==undefined&&v!==''))};
+  }
+  return out;
+}
 function mergeRecord(old, inc) {
   const out = Object.assign({}, old);
   if (old.extra || inc.extra) out.extra = Object.assign({}, old.extra, inc.extra);
   if ((old.images || []).length || (inc.images || []).length) { const m = new Map(); (old.images || []).concat(inc.images || []).forEach(im => m.set(im.id, Object.assign({}, m.get(im.id), im))); out.images = [...m.values()]; }
-  Object.keys(inc).forEach(k => { const v = inc[k]; if (k === 'imported' || k === 'extra' || k === 'images' || v == null || v === '' || (Array.isArray(v) && !v.length)) return; if (k === 'photo' && (v.status === 'none' || v.status === 'unknown') && !(v.evidence || []).length) return; if (Array.isArray(v) && Array.isArray(old[k]) && ['questions','stages','waypoints','links','policy','checker'].includes(k)) { const id = x => x?.id || x?.url || JSON.stringify(x); const m = new Map(old[k].map(x => [id(x), x])); v.forEach(x => m.set(id(x), typeof x === 'object' && x ? Object.assign({}, m.get(id(x)), x) : x)); out[k] = [...m.values()]; } else out[k] = v; });
+  Object.keys(inc).forEach(k => { const v = inc[k]; if (k === 'imported' || k === 'extra' || k === 'images' || v == null || v === '' || (Array.isArray(v) && !v.length)) return; if (k === 'photo' && (v.status === 'none' || v.status === 'unknown') && !(v.evidence || []).length) return; if (k === 'waypoints' && Array.isArray(v) && Array.isArray(old[k])) { out[k]=mergeWaypoints(old[k],v); return; } if (Array.isArray(v) && Array.isArray(old[k]) && ['questions','stages','links','policy','checker'].includes(k)) { const id = x => x?.id || x?.url || JSON.stringify(x); const m = new Map(old[k].map(x => [id(x), x])); v.forEach(x => m.set(id(x), typeof x === 'object' && x ? Object.assign({}, m.get(id(x)), x) : x)); out[k] = [...m.values()]; } else out[k] = v; });
   return out;
 }
 function remapAnswers(code, oldQs, newQs) {
@@ -717,21 +750,15 @@ function remapAnswers(code, oldQs, newQs) {
     if (hit && !Object.hasOwn(p.ans, hit.id)) next[hit.id] = a; });
   p.ans = Object.assign({}, p.ans, next);
 }
-function mergeProg(code, inc) {
-  if (!inc || typeof inc !== 'object') return;
-  const p = PR(code);
-  Object.entries(inc.ans || {}).forEach(([k, v]) => { if ((typeof v === 'string' && v.trim()) || (v && typeof v === 'object')) p.ans[k] = v; });
-  ['sent', 'logged', 'parked'].forEach(k => { if (inc[k] === true) p[k] = true; });
-  if (typeof inc.notes === 'string' && inc.notes.trim()) p.notes = inc.notes;
-  if (typeof inc.solved === 'string' && inc.solved.trim()) p.solved = inc.solved;
-  Object.entries(inc.st || {}).forEach(([sid, s]) => { const t = p.st[sid] || (p.st[sid] = {in: {}, done: false});
-    Object.entries((s && s.in) || {}).forEach(([k, v]) => { if (typeof v === 'string' && v.trim()) t.in[k] = v; }); if (s && s.done === true) t.done = true; });
-}
 
 /* ---------- import / export ---------- */
 const UNDO_KEY = KEY + ':undo';
 async function importSave(text, o) {
-  let d; try { d = JSON.parse(text); } catch (e) { return {ok: false, msg: 'Not valid JSON — ' + e.message}; }
+  let d; try { d = JSON.parse(text, (key,value)=>{
+    if(['__proto__','constructor','prototype'].includes(key))throw Error('Unsafe object property: '+key);
+    return value;
+  }); } catch (e) { return {ok: false, msg: 'Invalid save JSON — ' + e.message}; }
+  if(Array.isArray(d?.conflicts) && d.conflicts.some(c=>!Array.isArray(c.path)||!c.path.length||c.path.some(k=>typeof k!=='string'||['__proto__','constructor','prototype'].includes(k))))return {ok:false,msg:'Invalid recovery conflict path; nothing changed.'};
   if (d?.format === 'geocache-field-images') return importImagePack(d);
   if (d?.format && d.format !== 'geocache-field-save') return {ok: false, msg: 'This is a different save format; nothing changed.'};
   if (d?.version && d.version > 2) return {ok: false, msg: 'This save uses a newer version. Update the site before importing; nothing changed.'};
@@ -759,7 +786,8 @@ async function importSave(text, o) {
     const fileTrips = Array.isArray(d && d.trips) ? d.trips : [];
     if (d && d.settings) { const mp = d.settings.mapProvider === 'usgs' ? 'simple' : d.settings.mapProvider; if (['simple', 'usgsdetail', 'usgsimg', 'carto', 'off'].includes(mp)) UI.mapProvider = mp; if (d.settings.north === 'true' || d.settings.north === 'magnetic') UI.north = d.settings.north; if (isFinite(+d.settings.decl)) UI.decl = +d.settings.decl; const ck = d.settings.apiKeys && d.settings.apiKeys.carto != null ? d.settings.apiKeys.carto : d.settings.cartoKey; if (typeof ck === 'string' && ck.trim()) UI.cartoKey = ck.trim(); }
     if (o.dest === 'file') fileTrips.forEach(ft => {
-      const codes = (ft.codes || []).map(String).filter(c => DB.caches[c]);
+      if (ft.id) safeImportId(ft.id, 'list');
+      const codes = [...new Set((ft.codes || []).map(String).filter(c => Object.hasOwn(DB.caches,c)))];
       let t = DB.trips.find(x => x.id === ft.id) || DB.trips.find(x => x.name === ft.name);
       if (t) codes.forEach(c => { if (!t.codes.includes(c)) t.codes.push(c); });
       else { t = {id: DB.trips.some(x => x.id === ft.id) || !ft.id ? uid() : ft.id, name: String(ft.name || 'List'), emoji: firstGrapheme(ft.emoji), codes}; DB.trips.push(t); }
@@ -786,9 +814,9 @@ async function importSave(text, o) {
   if (landing) { UI.scope = {k: 'trip', id: landing.id}; UI.planTrip = landing.id; }
   else if (touched.length) UI.scope = {k: touched.some(c => started(c) && !prog(c).logged) ? 'inprog' : 'unstarted'};
   save();
-  let nImg = 0; for (const item of IMG_SINK) { try { const b = dataURLToBlob(item.data); if (b) { await imgPut(item.id, b); EMBEDDED_PENDING.delete(item.id); nImg++; } } catch (e) { toast('An embedded image could not be read; original data retained for export.'); } } IMG_SINK = [];
+  let nImg = 0, temporaryImages=0; for (const item of IMG_SINK) { try { const b = dataURLToBlob(item.data); if (b) { if(await imgPut(item.id,b)){EMBEDDED_PENDING.delete(item.id);nImg++;}else temporaryImages++; } } catch (e) { toast('An embedded image could not be read; original data retained for export.'); } } IMG_SINK = [];
   save();
-  return {ok: true, msg: `Added ${added.length}, updated ${updated.length}` + (skipped ? `, skipped ${skipped}` : '') + (nImg ? ` · ${nImg} image${nImg > 1 ? 's' : ''} stored` : '') + ` · library now ${Object.keys(DB.caches).length} caches · Field is showing “${scopeName()}”`};
+  return {ok: true, msg: `Added ${added.length}, updated ${updated.length}` + (skipped ? `, skipped ${skipped}` : '') + (nImg ? ` · ${nImg} image${nImg > 1 ? 's' : ''} stored` : '') + (temporaryImages?` · ${temporaryImages} images temporary; export before closing`:'') + ` · library now ${Object.keys(DB.caches).length} caches · Field is showing “${scopeName()}”`};
 }
 const MODEL_PROCESSING_GUIDE = {
   purpose: 'Turn scraped facts into a complete, field-ready Geocache Field Guide save while preserving all caches, lists, progress, answers, personal notes, images and settings.',
@@ -798,6 +826,7 @@ const MODEL_PROCESSING_GUIDE = {
     'Use question type image for required photo tasks. Its exported answer is: Photo will be attached to log!',
     'Convert each Multi or Puzzle step into an interactive stage. Use descriptive input labels rather than Value of A, preserve formulas exactly, and mark the last calculated coordinates as the final location.',
     'Put each variable input on the stage where the observation is made. Earlier-stage variables are automatically available to later formulas; do not duplicate every input on the final stage.',
+    'Associate waypoints with stable stage ids using waypoint.stage. Keep notes and unknown waypoint fields even if coordinates are unavailable; preserve raw observations, transformations, offset bases, checker results and stage progress.',
     'Put final-container or hide information in finalDetails and attach checker links to the applicable stage.',
     'Keep premium notes in personal_note and retain unknown fields rather than discarding them.',
     'Return valid geocache-field-save version 2 JSON and retain schema and model_processing_guide.'
@@ -807,9 +836,16 @@ function buildSave(scope) {
   let codes = Object.keys(DB.caches), trips = DB.trips;
   if (scope.startsWith('trip:')) { const t = DB.trips.find(x => x.id === scope.slice(5)); trips = t ? [t] : []; codes = t ? t.codes.filter(c => DB.caches[c]) : []; }
   else if (scope === 'unlisted') { codes = codes.filter(c => !DB.trips.some(t => t.codes.includes(c))); trips = []; }
+  const selected = new Set(codes), all = scope==='all';
   const p = {}; codes.forEach(c => { if (DB.prog[c]) p[c] = DB.prog[c]; });
-  return {...(DB.envelope || {}), media_archive: DB.mediaArchive || [], recovery: DB.recovery || {}, conflicts: DB.conflicts || [], image_payloads: DB.image_payloads || {}, format: 'geocache-field-save', version: 2, exported: new Date().toISOString(),
-    schema: {questions: ['id', 'n', 'title', 'prompt', 'location', 'context', 'instructions', 'type', 'options', 'answerFields'], questionTypes: ['text', 'textarea', 'number', 'choice', 'confirmation', 'image'], stages: ['title', 'note', 'desc', 'inputs', 'choices', 'N', 'S', 'W', 'E', 'coords', 'finalDetails', 'checker'], cacheExtras: ['personal_note', 'links', 'images', 'hint', 'checker']},
+  const recovery=all?DB.recovery||{}:Object.fromEntries(Object.entries(DB.recovery||{}).filter(([code])=>selected.has(code)));
+  const imageIds=new Set(codes.flatMap(code=>(DB.caches[code]?.images||[]).map(im=>im.id)));
+  for(const versions of Object.values(recovery))for(const version of versions||[])for(const im of version.record?.images||[])imageIds.add(im.id);
+  const media=all?DB.mediaArchive||[]:(DB.mediaArchive||[]).filter(im=>imageIds.has(im.id)||imageIds.has(im.original_id)||(im.cache_codes||[]).some(code=>selected.has(code))).map(im=>({...im,...(Array.isArray(im.cache_codes)?{cache_codes:im.cache_codes.filter(code=>selected.has(code))}:{})}));
+  for(const im of media)imageIds.add(im.id);
+  const payloads=all?DB.image_payloads||{}:Object.fromEntries(Object.entries(DB.image_payloads||{}).filter(([id])=>imageIds.has(id)));
+  return {...(all?DB.envelope||{}:{}), media_archive: media, recovery, conflicts: all?DB.conflicts||[]:(DB.conflicts||[]).filter(c=>selected.has(c.code)), image_payloads: payloads, format: 'geocache-field-save', version: 2, exported: new Date().toISOString(),
+    schema: {questions: ['id', 'n', 'title', 'prompt', 'location', 'context', 'instructions', 'type', 'options', 'answerFields'], questionTypes: ['text', 'textarea', 'number', 'choice', 'confirmation', 'image'], stages: ['id', 'title', 'note', 'desc', 'inputs', 'choices', 'N', 'S', 'W', 'E', 'coords', 'offset', 'checks', 'manual_coords', 'owner_answers', 'finalDetails', 'checker'], stageInputs: ['id','l','L','kind','num','ph','transform'], waypoints: ['id','prefix','name','type','code','coords','lat','lon','note','stage'], progress: ['ans','notes','st','solved','use_saved_final'], stageProgress: ['in','done','base','original','solved'], cacheExtras: ['personal_note', 'links', 'images', 'hint', 'checker']},
     model_processing_guide: MODEL_PROCESSING_GUIDE,
     settings: {north: UI.north || 'true', decl: DECL_VAL(), mapProvider: UI.mapProvider || 'simple', apiKeys: {carto: UI.cartoKey || ''}},
     caches: codes.map(c => DB.caches[c]), trips: trips.map(t => ({id: t.id, name: t.name, emoji: t.emoji || '', codes: t.codes.filter(c => codes.includes(c))})), prog: p};
@@ -928,7 +964,7 @@ function checkersOf(c) {
   linked.forEach(x => { if (x.url && !seen.has(x.url)) { seen.add(x.url); out.push(x); } });
   ((c.description || '') + '\n' + (c.logging || '')).replace(/https?:\/\/[^\s<>"')]+/g, u => { u = u.replace(/[.,;:!?]+$/, '');
     if (/geochecker\.com|certitudes\.org|geocheck|checker/i.test(u) && !seen.has(u)) { seen.add(u); out.push({label: /certitudes/i.test(u) ? 'Certitude' : /geochecker/i.test(u) ? 'GeoChecker' : 'Checker', url: u}); } return u; });
-  return out;
+  return out.filter(x => safeWebURL(x.url));
 }
 
 /* ---------- multi-stage formula engine ----------
@@ -1100,7 +1136,18 @@ function stageCalc(st, vals, inherited = {}) {
 }
 /* Variables flow only from earlier stages of this cache. A later definition overrides
    an earlier one, including a cleared value. Local input arrays remain compatible. */
-function stageValues(code, sid) {
+let stageRenderCache=null;
+function withStageCache(run){
+  if(stageRenderCache)return run();
+  stageRenderCache={values:new Map(),results:new Map()};
+  try{return run();}finally{stageRenderCache=null;}
+}
+function stageValues(code,sid){
+  const cache=stageRenderCache?.values,key=code+'|'+sid;
+  if(cache?.has(key))return cache.get(key);
+  const value=computeStageValues(code,sid);cache?.set(key,value);return value;
+}
+function computeStageValues(code, sid) {
   const c=C(code), idx=(c.stages||[]).findIndex(s=>s.id===sid), values={}, sources={};
   for(const stage of (c.stages||[]).slice(0,idx+1)) {
     const saved=prog(code).st?.[stage.id]?.in || {};
@@ -1112,7 +1159,12 @@ function stageValues(code, sid) {
   for(const stage of (c.stages||[]).slice(0,idx+1))for(const def of stage.inputs||[])if(def.transform?.kind==='derived'){const v=rawCalculation(def,null,values).values;Object.assign(values,v);for(const L of Object.keys(v))sources[L]={sid:stage.id,title:stage.title};}
   return {values,sources};
 }
-function stageResult(code, sid) {
+function stageResult(code,sid){
+  const cache=stageRenderCache?.results,key=code+'|'+sid;
+  if(cache?.has(key))return cache.get(key);
+  const result=computeStageResult(code,sid);cache?.set(key,result);return result;
+}
+function computeStageResult(code, sid) {
   const stage=C(code)?.stages?.find(s=>s.id===sid);if(!stage)return null;
   const shared=stageValues(code,sid), saved=prog(code).st?.[sid]?.in || {};
   let result=Object.assign(stageCalc(stage,saved,shared.values),{sources:shared.sources});
@@ -1151,7 +1203,7 @@ function updateStageCompletion(code,sid) {
   const label=checkbox.closest('.stagecomplete'),message=label?.querySelector('.stagemsg small');
   if(message)message.textContent=done?(prog(code).st?.[sid]?.done_without_answers?'Completed without historical answers · tap to reopen':'Tap to reopen this stage'):missing.length?(allowEarlierCompletion(code)?'Saved final available — earlier answers optional':'Complete stage info entry to continue'):'All answers filled — ready to complete';
 }
-function refreshStageResults(code) { (C(code).stages||[]).forEach(s=>updStage(code,s.id));refreshCard(code);refreshSavedFinal(code);refreshFinalSection(code); }
+function refreshStageResults(code) { return withStageCache(()=>{ (C(code).stages||[]).forEach(s=>updStage(code,s.id));refreshCard(code);refreshSavedFinal(code);refreshFinalSection(code); }); }
 function remapStageInputs(code, oldStages, newStages) {
   const p=DB.prog[code];if(!p?.st)return;
   const layout=stages=>(stages||[]).map(s=>({id:s.id,inputs:s.inputs||[]}));
@@ -1191,8 +1243,8 @@ function upgradeStageLayout(c) {
   c.stage_layout_version=2;return true;
 }
 /* stage text format:  "# Title", "note:", "in: Label | ABCD [| date|num|text] [| placeholder]", "choice: Answer | coordinates [| note]", "N:" "S:" "W:" "E:", "coords:", "final:", "checker:" */
-function stagesToText(stages) {
-  return (stages || []).map(s => ['# ' + s.title, s.note && 'note: ' + s.note.replace(/\n/g, ' '),
+function stagesToText(stages, includeIds = true) {
+  return (stages || []).map(s => ['# ' + s.title, includeIds && s.id && 'id: ' + s.id, s.note && 'note: ' + s.note.replace(/\n/g, ' '),
     ...s.inputs.map(d => 'in: ' + [d.l, d.L].concat(d.kind === 'text' ? ['text', d.ph] : d.date ? ['date', d.ph] : d.num ? ['num', d.ph] : d.ph ? ['', d.ph] : []).join(' | ').replace(/( \| )+$/, '')),
     ...(s.choices || []).map(d => 'choice: ' + [d.label, d.coords, d.note].filter(Boolean).join(' | ')),
     s.coords && 'coords: ' + s.coords, s.N && 'N: ' + s.N, s.S && 'S: ' + s.S, s.W && 'W: ' + s.W, s.E && 'E: ' + s.E,
@@ -1205,17 +1257,40 @@ function textToStages(text, prev) {
     const t = line.trim(); if (!t) return;
     if (t[0] === '#') { cur = mk(t.replace(/^#+\s*/, '') || 'Stage'); out.push(cur); return; }
     if (!cur) { cur = mk('Stage 1'); out.push(cur); }
-    const m = t.match(/^(note|in|choice|coords|final|checker|N|S|W|E)\s*:\s*(.*)$/i); if (!m) return;
+    const m = t.match(/^(id|note|in|choice|coords|final|checker|N|S|W|E)\s*:\s*(.*)$/i); if (!m) return;
     const k = m[1].toLowerCase(), v = m[2].trim();
-    if (k === 'note') cur.note = v; else if (k === 'coords') cur.coords = v; else if (k === 'final') cur.finalDetails = v;
+    if (k === 'id') cur.id = safeImportId(v,'stage'); else if (k === 'note') cur.note = v; else if (k === 'coords') cur.coords = v; else if (k === 'final') cur.finalDetails = v;
     else if (k === 'checker') { const p = v.split('|').map(x => x.trim()); if (p.length === 1) cur.checker.push({label: /certitude/i.test(p[0]) ? 'Certitude' : 'Coordinate checker', url: p[0]}); else if (p[1]) cur.checker.push({label: p[0] || 'Coordinate checker', url: p[1]}); }
     else if (k === 'in') { const p = v.split('|').map(x => x.trim()); if (p[1] || (p[2] || '').toLowerCase() === 'text') { const f = (p[2] || '').toLowerCase();
       cur.inputs.push({l: p[0], L: p[1].toUpperCase(), date: f === 'date', num: f === 'num', kind: f === 'text' ? 'text' : '', ph: p[3] || (['date', 'num', 'text'].includes(f) ? '' : p[2] || '')}); } }
     else if (k === 'choice') { const p = v.split('|').map(x => x.trim()); if (p[0] && p[1]) cur.choices.push({id: 'c' + (cur.choices.length + 1), label: p[0], coords: p[1], note: p[2] || ''}); }
     else cur[k.toUpperCase()] = v;
   });
-  out.forEach((s, i) => { const old = (prev || [])[i]; s.id = old ? old.id : 's' + (i + 1) + uid().slice(-3); if (old) { for(const def of s.inputs){const prior=old.inputs.find(x=>x.L && x.L===def.L);if(prior?.transform)def.transform=structuredClone(prior.transform);}
-    for(const key of ['offset','checks','manual_coords','owner_answers'])if(old[key]!=null)s[key]=old[key]; s.desc = old.desc; if (!s.finalDetails) s.finalDetails = old.finalDetails || ''; if (!s.checker.length) s.checker = old.checker || []; } });
+  const previous=prev||[], used=new Set(), reserved=new Set(out.map(stage=>stage.id).filter(Boolean));
+  if(reserved.size!==out.filter(stage=>stage.id).length)throw Error('Duplicate stage IDs. Each stage needs its own ID.');
+  out.forEach((stage,i)=>{
+    const matches=previous.filter(old=>old.title===stage.title && !used.has(old.id) && !reserved.has(old.id));
+    const old=stage.id?previous.find(old=>old.id===stage.id):matches.length===1 && out.filter(x=>x.title===stage.title).length===1?matches[0]:null;
+    stage.id=stage.id||old?.id||'s'+(i+1)+uid();
+    if(used.has(stage.id))throw Error('Duplicate stage ID: '+stage.id); used.add(stage.id);
+    if(!old)return;
+    const inputs=stage.inputs.map(def=>{
+      const matches=old.inputs.filter(x=>def.L?x.L===def.L:!x.L&&x.l===def.l);
+      return matches.length===1?{...matches[0],...def}:def;
+    });
+    const choiceIds=new Set();
+    const choices=stage.choices.map(choice=>{
+      const matches=(old.choices||[]).filter(x=>x.label===choice.label&&x.coords===choice.coords);
+      const id=matches.length===1&&!choiceIds.has(matches[0].id)?matches[0].id:'c'+uid();
+      choiceIds.add(id);
+      return matches.length===1?{...matches[0],...choice,id}:{...choice,id};
+    });
+    const parsed={...stage,inputs,choices,desc:old.desc||''};
+    if(stage.note===String(old.note||'').replace(/\n/g,' '))parsed.note=old.note;
+    if(!stage.finalDetails)parsed.finalDetails=old.finalDetails||'';
+    if(!stage.checker.length)parsed.checker=old.checker||[];
+    Object.assign(stage,{...old,...parsed});
+  });
   return out;
 }
 
@@ -1562,13 +1637,28 @@ function idb() {
   }).catch(e => { IMG.opening = null; throw e; });
   return IMG.opening;
 }
+async function clearStoredImages(){
+  if(globalThis.indexedDB){
+    const db=await idb();
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction('img','readwrite');tx.objectStore('img').clear();
+      tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error||Error('Could not erase stored images'));
+    });
+  }
+  for(const url of Object.values(IMG.urls))URL.revokeObjectURL(url);
+  IMG.urls={};IMG.mem={};EMBEDDED_PENDING.clear();IMG_SINK=[];
+}
 async function imgPut(id, blob) {
-  try { const db = await idb(); await new Promise((res, rej) => { const tx = db.transaction('img', 'readwrite'); tx.objectStore('img').put(blob, id); tx.oncomplete = () => { delete IMG.mem[id]; res(); }; tx.onerror = tx.onabort = () => rej(tx.error || Error('Image transaction aborted')); }); }
-  catch (e) { IMG.mem[id] = blob; if (!IMG.warned) { IMG.warned = true; toast('This browser can’t store images offline — they’ll vanish when you close the page. Export with images to keep them.'); } }
+  try { const db = await idb(); await new Promise((res, rej) => { const tx = db.transaction('img', 'readwrite'); tx.objectStore('img').put(blob, id); tx.oncomplete = () => { delete IMG.mem[id]; res(); }; tx.onerror = tx.onabort = () => rej(tx.error || Error('Image transaction aborted')); }); return true; }
+  catch (e) { IMG.mem[id] = blob; if (!IMG.warned) { IMG.warned = true; toast('This browser can’t store images offline — they’ll vanish when you close the page. Export with images to keep them.'); } return false; }
+}
+async function imgGetStored(id) {
+  try { const db=await idb(); return await new Promise((res,rej)=>{const rq=db.transaction('img').objectStore('img').get(id);rq.onsuccess=()=>res(rq.result||null);rq.onerror=()=>rej(rq.error);}); } catch (_) {return null;}
 }
 async function imgGet(id) {
   if (IMG.mem[id]) return IMG.mem[id];
-  try { const db = await idb(); return await new Promise((res, rej) => { const rq = db.transaction('img').objectStore('img').get(id); rq.onsuccess = () => res(rq.result || null); rq.onerror = () => rej(rq.error); }); } catch (e) { return null; }
+  const blob=await imgGetStored(id); if(blob)return blob;
+  const data=EMBEDDED_PENDING.get(id)||DB.image_payloads?.[id]; if(data) { try{return dataURLToBlob(data);}catch(_){} } return null;
 }
 async function imgDel(id) {
   if (Object.values(DB.caches).some(c=>(c.images||[]).some(im=>im.id===id)) || (DB.mediaArchive||[]).some(im=>im.id===id) || Object.values(DB.recovery||{}).some(versions=>versions.some(v=>(v.record?.images||[]).some(im=>im.id===id)))) return;
@@ -1621,19 +1711,23 @@ async function rotateImage(code, i) {
 }
 async function saveOffline(code, i) {                  // best effort for linked (remote) images
   const im = C(code).images[i]; if (!im.url) return;
-  try { const r = await fetch(im.url, {mode: 'cors'}); if (!r.ok) throw 0; const p = await prepImage(await r.blob()); await imgPut(im.id, p.blob); im.w = p.w; im.h = p.h; save(); toast('Saved on this device'); }
+  try { const r = await fetch(im.url, {mode: 'cors'}); if (!r.ok) throw 0; const p = await prepImage(await r.blob()); const durable=await imgPut(im.id,p.blob); im.w=p.w;im.h=p.h;save();toast(durable?'Saved on this device':'Image is temporary — export before closing'); }
   catch (e) { toast('That image host blocks saving. Screenshot it and attach the screenshot instead.'); }
 }
-function hydrateImages(root) {
-  (root || document).querySelectorAll('img[data-imgid]').forEach(async el => {
-    const code = el.closest('[data-code]') && el.closest('[data-code]').dataset.code, im = code && C(code) && (C(code).images || []).find(x => x.id === el.dataset.imgid);
-    if (!im) return; const u = await imgURL(im); if (!el.isConnected) return; if (u) el.src = u; else el.parentElement?.classList.add('missing');
-  });
+async function hydrateThumbnail(el) {
+  const code=el.closest('[data-code]')?.dataset.code, im=code&&C(code)&&(C(code).images||[]).find(x=>x.id===el.dataset.imgid);
+  if(!im)return;
+  const u=await imgURL(im);if(!el.isConnected)return;if(u)el.src=u;else el.parentElement?.classList.add('missing');
 }
-async function buildSaveFull(scope, withImages) {
-  const save0 = JSON.parse(JSON.stringify(buildSave(scope)));
-  if (withImages) for (const c of save0.caches) for (const im of (c.images || [])) { const b = await imgGet(im.id); if (b) im.data = await blobToDataURL(b); }
-  return save0;
+let THUMB_OBSERVER=null;
+function hydrateImages(root) {
+  // Each render has new elements. Stop observing detached cards so they cannot accumulate.
+  const images=(root||document).querySelectorAll('img[data-imgid]');
+  if(!globalThis.IntersectionObserver){images.forEach(hydrateThumbnail);return;}
+  if(!THUMB_OBSERVER)THUMB_OBSERVER=new IntersectionObserver(entries=>{
+    for(const entry of entries)if(entry.isIntersecting||!entry.target.isConnected){THUMB_OBSERVER.unobserve(entry.target);if(entry.target.isConnected)hydrateThumbnail(entry.target);}
+  },{rootMargin:'200px'});
+  images.forEach(el=>THUMB_OBSERVER.observe(el));
 }
 function imageStats() {
   let n = 0, bytes = 0; Object.values(DB.caches).forEach(c => (c.images || []).forEach(im => { if (!im.url || IMG.urls[im.id] || im.bytes) { n++; bytes += im.bytes || 0; } }));
@@ -1966,7 +2060,7 @@ function ownerStageAnswers(code) {
 function buildMsg(code) {
   const c = C(code), a = prog(code).ans || {}, lines = [];
   qList(code).forEach((q, i) => {
-    if (q.type === 'image') { if (isMetroTour(code) ? metroDone(qList(code).indexOf(q)) : a[q.id] === 'Photo will be attached to log!' || (c.images || []).some(im => im.qid === q.id)) lines.push(`${qnum(q, i)}. Photo will be attached to log!`); return; }
+    if (q.type === 'image') { if (isMetroTour(code) ? metroDone(i) : a[q.id] === 'Photo will be attached to log!' || (c.images || []).some(im => im.qid === q.id)) lines.push(`${qnum(q, i)}. Photo will be attached to log!`); return; }
     const v = a[q.id]; if (v && typeof v === 'object') { const sub = (q.answerFields || []).map(f => `${f.label}: ${String(v[f.id] || '').trim()}${v[f.id] && f.unit ? ' ' + f.unit : ''}`).filter(x => !/:\s*$/.test(x)); if (sub.length) lines.push(`${qnum(q, i)}. ${sub.join('; ')}`); }
     else if (String(v || '').trim()) lines.push(`${qnum(q, i)}. ${String(v).trim()}`);
   });
@@ -2013,12 +2107,12 @@ function hintLinksHTML(code) {
   return `${c.hint && !deferHint ? `<details><summary>Hint</summary><div class="desc">${esc(c.hint)}</div></details>` : ''}${ls.length ? `<details><summary>Links in the listing (${ls.length})</summary><div class="linklist">${ls.map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.text.length > 70 ? l.text.slice(0, 68) + '…' : l.text)}</a>`).join('')}</div></details>` : ''}`;
 }
 function waypointsHTML(code) {         // waypoints that aren't already shown inside a stage
-  const c = C(code), all = c.waypoints || [], rest = all.filter(w => wpStage(c, w) < 0); if (!rest.length) return '';
-  return `<details ${(c.stages || []).length ? '' : 'open'}><summary>Waypoints on the listing (${all.length})</summary>${rest.map(wpHTML).join('')}</details>`;
+  const c = C(code), all = c.waypoints || [], rest = all.filter(w => wpStage(c, w) < 0 && (!isMetroTour(code)||!METRO_STATIONS.some(s=>s.prefixes.includes(w.prefix)))); if (!rest.length) return '';
+  return `<details ${(c.stages || []).length ? '' : 'open'}><summary>Waypoints on the listing (${rest.length})</summary>${rest.map(wpHTML).join('')}</details>`;
 }
 function imagesHTML(code) {
   const ims = C(code).images || []; if (!ims.length) return '';
-  return `<details class="imagegroup" data-disclosure="photos" open><summary>Images (${ims.length})</summary><div class="thumbs">${ims.map((im, i) => `<button class="thumb" data-act="viewimg" data-code="${code}" data-i="${i}" aria-label="Open image ${i + 1}"><img data-imgid="${esc(im.id)}" alt="${esc(im.caption || im.name)}">${im.caption ? `<span>${esc(im.caption)}</span>` : ''}</button>`).join('')}
+  return `<details class="imagegroup" data-disclosure="photos" open><summary>Images (${ims.length})</summary><div class="thumbs">${ims.map((im, i) => `<button class="thumb" data-act="viewimg" data-code="${code}" data-i="${i}" aria-label="Open image ${i + 1}"><img data-imgid="${esc(im.id)}" loading="lazy" decoding="async" alt="${esc(im.caption || im.name)}">${im.caption ? `<span>${esc(im.caption)}</span>` : ''}</button>`).join('')}
     <label class="thumb add" title="Add image">＋<input type="file" accept="image/*" multiple hidden data-attach="${code}"></label></div></details>`;
 }
 const gmaps = (lat, lon) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=walking`;
@@ -2032,7 +2126,7 @@ function stageLoc(code, i) {
   const original=parseLoc(prog(code).st?.[st.id]?.original||c.original_coords||'');
   if(i===0 && c.extra?.coords_corrected && (!st.coords || st.coords===c.coords)){if(original)return {lat:original[0],lon:original[1],src:'original coordinates'};return firstCachePosition(c);}
   if (st.coords) { const p = parseLoc(st.coords); if (p) return {lat: p[0], lon: p[1], src: 'listed coordinates'}; }
-  const w = (c.waypoints || []).find(x => wpStage(c, x) === i && x.lat != null); if (w) return {lat: w.lat, lon: w.lon, src: 'listed waypoint' + (w.name ? ' · ' + w.name : '')};
+  const w = (c.waypoints || []).find(x => wpStage(c, x) === i && Number.isFinite(x.lat) && Number.isFinite(x.lon) && Math.abs(x.lat)<=90 && Math.abs(x.lon)<=180); if (w) return {lat: w.lat, lon: w.lon, src: 'listed waypoint' + (w.name ? ' · ' + w.name : '')};
   if(stageIsFinal(c,st) && (st.N || st.S || st.choices?.length || st.offset || st.manual_coords)){const result=stageResult(code,st.id);if(result?.lat!=null)return {lat:result.lat,lon:result.lon,src:'final calculated from saved stage values'};}
   if (i === 0) return firstCachePosition(c);
   const prev = c.stages[i - 1];
@@ -2048,9 +2142,10 @@ function updNextUp(code) {
     : `<div class="nu"><div><b>Next up · ${esc(title)}</b><small>Location not known yet — ${i > 0 ? 'finish the previous stage’s puzzle to get it' : 'no posted coordinates on this cache'}.</small></div></div>`;
 }
 function wpHTML(w) {
-  const nm = w.name || w.text || 'Waypoint', pos = w.lat != null ? dmText(w.lat, w.lon) : '';
+  const valid=Number.isFinite(w.lat)&&Number.isFinite(w.lon)&&Math.abs(w.lat)<=90&&Math.abs(w.lon)<=180;
+  const nm = w.name || w.text || 'Waypoint', pos = valid ? dmText(w.lat, w.lon) : '';
   return `<div class="wp"><div class="wpt"><b>${esc((w.prefix ? w.prefix + ' · ' : '') + nm)}</b><small>${esc([w.type, pos || (w.code ? '' : 'coordinates not listed')].filter(Boolean).join(' · '))}</small>${w.note ? `<div class="hint">${esc(w.note)}</div>` : ''}</div>
-    ${w.lat != null ? navBtns(w.lat, w.lon, nm) : ''}</div>`;
+    ${valid ? navBtns(w.lat, w.lon, nm) : ''}</div>`;
 }
 const EDITMD = {};     // transient: which stage's text is in edit mode
 function mdField(code, sid, field, text, rows, label) {
@@ -2086,6 +2181,7 @@ function stageHTML(code, s, i, cur) {
   return `<details class="stage ${st.done ? 'sdone' : ''}" ${i === cur ? 'open' : ''}>
     <summary><span class="sn">${i + 1}</span><span class="stt">${esc(currentStageTitle(s))}</span>${st.done ? '<span class="sck">✓</span>' : ''}</summary>
     <div id="stageloc-${code}-${s.id}">${stageLocationHTML(code,i)}</div>
+    ${(C(code).waypoints || []).filter(w => wpStage(C(code), w) === i).map(wpHTML).join('')}
     ${EDITMD[code + '|' + s.id] ? mdField(code, s.id, 'note', s.note || '', 1, 'Note') : (s.note ? `<div class="hint md">${mdInline(esc(s.note))}</div>` : '')}
 
     ${EDITMD[code + '|' + s.id] ? mdField(code, s.id, 'desc', s.desc || '', 4, 'Text') : (s.desc && !s.inputs.some(d=>d.l.trim()===s.desc.trim()) ? `<div class="desc md">${renderMd(s.desc)}</div>` : '')}
@@ -2126,7 +2222,7 @@ function puzzleHTML(code) {
     ${notesHTML(code, 'Cipher attempts, decoded text, checker results…', 'Personal notes')}`;
 }
 function stageIsFinal(c, s) { const a = c.stages || [], i = a.indexOf(s); return s.output_final || i === a.length - 1 || /\bfinal\b/i.test(s.title || ''); }
-function stageCheckers(c, s) { const all = (s.checker || []).concat(stageIsFinal(c, s) ? checkersOf(c) : []), seen = new Set(); return all.filter(x => x.url && !seen.has(x.url) && seen.add(x.url)); }
+function stageCheckers(c, s) { const all = (s.checker || []).concat(stageIsFinal(c, s) ? checkersOf(c) : []), seen = new Set(); return all.filter(x => safeWebURL(x.url) && !seen.has(x.url) && seen.add(x.url)); }
 function updStage(code, sid) {
   updateStageCompletion(code,sid);
   const locationBox=document.getElementById(`stageloc-${code}-${sid}`);if(locationBox)locationBox.innerHTML=stageLocationHTML(code,C(code).stages.findIndex(s=>s.id===sid));
@@ -2145,7 +2241,7 @@ function updStage(code, sid) {
   }).join('<br>')}</div>`;
 
   if(r.lat==null && r.n)x+=`<div class="note">Waiting for stage values.</div>`;
-  for(const check of r.checks||[])x+=`<div class="${check.ok===false?'warn':'note'}">Check ${esc(check.expr)} ${check.equals!=null?'= '+check.equals:'< '+check.lessThan}: ${check.value==null?'waiting':esc(check.value)}${check.ok===false?' — recheck observations':''}</div>`;
+  for(const check of r.checks||[])x+=`<div class="${check.ok===false?'warn':'note'}">Check ${esc(check.expr)} ${check.equals!=null?'= '+esc(check.equals):'&lt; '+esc(check.lessThan)}: ${check.value==null?'waiting':esc(check.value)}${check.ok===false?' — recheck observations':''}</div>`;
   if(r.lat==null){const ck=stageCheckers(c,s);if(ck.length)x+=`<div class="btns">${ck.map(v=>`<a class="btn sm" href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.label)} ↗</a>`).join('')}</div>`;}
   if (r.lat != null) {
 
@@ -2167,7 +2263,7 @@ function actionsHTML(code) {
   const c = C(code), p = prog(code), na = needsAnswers(c);
   return `<div class="actions2">
     ${na ? `<button class="btn pri wide" data-act="copy" data-code="${code}" id="copy-${code}"></button>` : ''}
-    ${c.url ? `<a class="btn wide" href="${esc(c.url)}" target="_blank" rel="noopener">Open cache page${na ? ' · send to owner' : ''}</a>` : `<button class="btn wide" disabled>No cache page link</button>`}
+    ${safeWebURL(c.url) ? `<a class="btn wide" href="${esc(c.url)}" target="_blank" rel="noopener">Open cache page${na ? ' · send to owner' : ''}</a>` : `<button class="btn wide" disabled>No cache page link</button>`}
     <div class="chks">
       <div class="fieldfinish" role="group" aria-label="Field progress">
       <p role="status">${p.logged?'✓ Cache logged — progress saved':p.sent?'✓ Answers sent · ready to log':na?'Send your answers to the owner, then record that step here.':'Ready to log your find?'}</p>
@@ -2176,10 +2272,11 @@ function actionsHTML(code) {
       <small>Records progress here; submit your message and log on Geocaching.</small></div>
     </div></div>`;
 }
-function cardHTML(code, i) {
+function cardHTML(code,i){return withStageCache(()=>renderCardHTML(code,i));}
+function renderCardHTML(code, i) {
   const c = C(code), p = prog(code), done = !!p.logged, multi = c.type === 'Multi' || c.type === 'Puzzle' || (c.stages || []).length;
-  const meta = [c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.code)}</a>` : esc(c.code), c.owner ? 'by ' + esc(c.owner) : '',
-    c.d != null && c.t != null ? `D${c.d}/T${c.t}` : '', c.size ? esc(c.size) : '',checkersOf(c).length?'<span class="badge">Checker posted</span>':''].filter(Boolean).join(' · ');
+  const meta = [safeWebURL(c.url) ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.code)}</a>` : esc(c.code), c.owner ? 'by ' + esc(c.owner) : '',
+    c.d != null && c.t != null ? `D${esc(c.d)}/T${esc(c.t)}` : '', c.size ? esc(c.size) : '',checkersOf(c).length?'<span class="badge">Checker posted</span>':''].filter(Boolean).join(' · ');
   return `<article class="card ${done ? 'done' : ''} t-${c.type.replace(/\W/g, '')}" id="card-${code}" data-code="${code}">
     <div class="chead"><span class="num">${UI.scope.k === 'trip' && !UI.fieldCache ? i + 1 : emo(c.type)}</span><div class="ht"><h2>${esc(c.name)}</h2>
       <div class="meta"><span class="pill tag">${emo(c.type)} ${esc(c.type)}</span>${meta}</div></div>
@@ -2233,7 +2330,7 @@ document.addEventListener('toggle',e=>{
  const code=el.closest('article.card')?.dataset.code,key=cacheDisclosureKey(el);if(!code||!C(code)||!key)return;
  if(prog(code).disclosures?.[key]===el.open)return;const p=PR(code);p.disclosures=p.disclosures||{};p.disclosures[key]=el.open;scheduleSave();
 },true);
-function afterCardRender(code) { restoreCacheDisclosures(code); refreshSavedFinal(code); document.querySelectorAll(`#card-${code} .mdta`).forEach(autogrow); hydrateImages(document.getElementById('card-' + code)); refreshCard(code); (C(code).stages || []).forEach(s => updStage(code, s.id)); updPuzzle(code); document.querySelectorAll(`#card-${code} textarea.ans`).forEach(autogrow); }
+function afterCardRender(code) { return withStageCache(()=>{restoreCacheDisclosures(code); refreshSavedFinal(code); document.querySelectorAll(`#card-${code} .mdta`).forEach(autogrow); hydrateImages(document.getElementById('card-' + code)); refreshCard(code); (C(code).stages || []).forEach(s => updStage(code, s.id)); updPuzzle(code); document.querySelectorAll(`#card-${code} textarea.ans`).forEach(autogrow); }); }
 function advanceCompletedStage(code, sid, metro = false) {
   const card = document.getElementById('card-' + code); if (!card) return;
   const stages = C(code).stages || [], index = stages.findIndex(s => s.id === sid);
@@ -2258,9 +2355,10 @@ function advanceCompletedStage(code, sid, metro = false) {
 function autogrow(el) { el.style.height = 'auto'; el.style.height = Math.max(44, el.scrollHeight) + 'px'; }
 function rerenderCard(code) {
   const el = document.getElementById('card-' + code); if (!el) return render();
-  captureCacheDisclosures(code);el.outerHTML = cardHTML(code, fieldCodes().indexOf(code)); afterCardRender(code); refreshHeader();
+  captureCacheDisclosures(code);el.querySelectorAll('img[data-imgid]').forEach(img=>THUMB_OBSERVER?.unobserve(img));el.outerHTML = cardHTML(code, fieldCodes().indexOf(code)); afterCardRender(code); refreshHeader();
 }
 function renderField() {
+  THUMB_OBSERVER?.disconnect();
   NEARBY.orderPos=NEARBY.pos?[NEARBY.pos.latitude,NEARBY.pos.longitude]:null;
   if (!Object.keys(DB.caches).length) { $('#app').innerHTML = `<div class="panel empty"><h1>Welcome</h1><p>Your library is empty. Use the ⇄ button at the top right to import a save, a Playwright export, or a single cache from your Shortcut.</p></div>`; return; }
   if (UI.fieldCache && C(UI.fieldCache)) { $('#app').innerHTML = cardHTML(UI.fieldCache, 0); afterCardRender(UI.fieldCache); return; }
@@ -2445,6 +2543,7 @@ function renderData() {
   PENDING_IMPORT = '';
 }
 function render() {
+  THUMB_OBSERVER?.disconnect();
   upgradeMetroTour();
   ['plan', 'field', 'data'].forEach(t => $('#t-' + t).classList.toggle('on', UI.tab === t));
   UI.tab === 'plan' ? renderPlan() : UI.tab === 'data' ? renderData() : renderField();
@@ -2454,7 +2553,9 @@ function render() {
 
 /* ================= events ================= */
 function restoreDB(snapText) {
-  const o = JSON.parse(snapText), ui = UI; DB = Object.assign(freshDB(), o); Object.assign(ui, o.ui || {}); DB.ui = ui;
+  const o = JSON.parse(snapText), ui = UI; DB = Object.assign(freshDB(), o);
+  for(const key of Object.keys(ui))delete ui[key];
+  Object.assign(ui, freshDB().ui, o.ui || {}); DB.ui = ui;
 }
 let BUTTON_CONFIRM = null;
 function dismissButtonConfirmation() {
@@ -2567,7 +2668,7 @@ document.addEventListener('click', async e => {
   if (act === 'stage-checker') {
     const s = C(code).stages.find(x => x.id === el.dataset.sid), r = s && stageResult(code, s.id), win = window.open('', '_blank');
     if(r && r.lat!=null)await copyText(dmText(r.lat,r.lon));
-    if (win) win.location.href = el.dataset.url; else window.open(el.dataset.url, '_blank', 'noopener');  return;
+    if (win) { win.opener=null; if(safeWebURL(el.dataset.url)) win.location.href=el.dataset.url; else win.close(); } else if(safeWebURL(el.dataset.url)) window.open(el.dataset.url, '_blank', 'noopener');  return;
   }
   if (act === 'editq') { const k = code + '|' + el.dataset.qid; EDIT[k] = !EDIT[k]; rerenderCard(code); return; }
   if (act === 'delq') { const c = C(code); c.questions = c.questions.filter(q => q.id !== el.dataset.qid); if (prog(code).ans) delete prog(code).ans[el.dataset.qid]; save(); rerenderCard(code); return; }
@@ -2580,7 +2681,7 @@ document.addEventListener('click', async e => {
     closeModal(); save(); rerenderCard(code); renderDrawer(); return;
   }
   if (act === 'edit-stages') { stagesModal(code); return; }
-  if (act === 'suggest') { const c = C(code), st = suggestStages(c), box = g('stext'); if (!st.length) { toast('No formulas or coordinates found in the description. Add stages by hand or use the AI prompt in Sync.'); return; } if (box.value.trim() && ARMED !== 'sug') { ARMED = 'sug'; el.textContent = 'Tap again to replace the text below'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Suggest from description'; }, 3500); return; } ARMED = ''; box.value = stagesToText(st); toast(st.length + ' stage' + (st.length > 1 ? 's' : '') + ' suggested — check them'); return; }
+  if (act === 'suggest') { const c = C(code), st = suggestStages(c), box = g('stext'); if (!st.length) { toast('No formulas or coordinates found in the description. Add stages by hand or use the AI prompt in Sync.'); return; } if (box.value.trim() && ARMED !== 'sug') { ARMED = 'sug'; el.textContent = 'Tap again to replace the text below'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Suggest from description'; }, 3500); return; } ARMED = ''; box.value = stagesToText(st,false); toast(st.length + ' stage' + (st.length > 1 ? 's' : '') + ' suggested — check them'); return; }
   if (act === 'stages-ok') { C(code).auto_stages = false; save(); rerenderCard(code); return; }
   if (act === 'copy-prompt') { await copyText(AI_PROMPT); return; }
   if (act === 'edit-notes') { const k = code + '|_notes'; EDITMD[k] = !EDITMD[k]; const open = [...document.querySelectorAll(`#card-${code} details.stage`)].map(d => d.open); rerenderCard(code); document.querySelectorAll(`#card-${code} details.stage`).forEach((d, i) => { d.open = open[i] || d.open; }); if (EDITMD[k]) { const t = document.querySelector(`#card-${code} .mdta[data-mdf="${code}|_|notes"]`); if (t) t.focus(); } return; }
@@ -2592,7 +2693,7 @@ document.addEventListener('click', async e => {
     const before=[...t.codes];if (!t.codes.includes(code)) t.codes.push(code);
     closeModal();save();render();tripUndo(t,before,'Added to '+t.name); return;
   }
-  if (act === 'savestages') { const c = C(code); const previous=c.stages; c.stages = textToStages(g('stext').value, previous); remapStageInputs(code,previous,c.stages); c.auto_stages = false; closeModal(); save(); rerenderCard(code); return; }
+  if (act === 'savestages') { const c = C(code); const previous=c.stages; try { c.stages = textToStages(g('stext').value, previous); } catch(err) { toast(err.message); return; } remapStageInputs(code,previous,c.stages); c.auto_stages = false; closeModal(); save(); rerenderCard(code); return; }
   if (act === 'remove-cache') {
     openModal(`<h2>Remove from library?</h2><p>“${esc(C(code).name)}” and its saved answers will be deleted from this browser. Export first if you want a copy.</p>
       <div class="btns"><button class="btn danger" data-act="confirm-remove" data-code="${code}">Remove</button><button class="btn" data-act="closemodal">Cancel</button></div>`); return;
@@ -2639,7 +2740,13 @@ document.addEventListener('click', async e => {
     } finally { if (el.isConnected) el.disabled = false; }
   }
   if (act === 'imp-undo') { try { const snap = localStorage.getItem(UNDO_KEY); if (snap) { restoreDB(snap); localStorage.removeItem(UNDO_KEY); save(); render(); const m = g('impmsg'); m.className = 'note okm'; m.textContent = 'Last import undone'; } } catch (err) {} return; }
-  if (act === 'reset') { if (ARMED !== 'reset') { ARMED = 'reset'; el.textContent = 'Tap again to erase everything'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Erase everything in this browser'; }, 4000); return; } ARMED = ''; restoreDB(JSON.stringify(freshDB())); try { localStorage.removeItem(UNDO_KEY); } catch (err) {} save(); render(); return; }
+  if (act === 'reset') { if (ARMED !== 'reset') { ARMED = 'reset'; el.textContent = 'Tap again to erase everything'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Erase everything in this browser'; }, 4000); return; } ARMED = ''; el.disabled=true;
+    try {
+      await clearStoredImages();
+      restoreDB(JSON.stringify(freshDB()));
+      localStorage.removeItem(UNDO_KEY); const stored=save(); render(); if(!stored)toast('Images erased, but browser storage could not be reset.');
+    } catch(err) { toast('Reset could not be completed: '+err.message); if(el.isConnected)el.disabled=false; }
+    return; }
 });
 document.addEventListener('contextmenu', e => {
   const marker = e.target.closest && e.target.closest('#map g[data-code]'); if (!marker) return;
@@ -2796,7 +2903,7 @@ function archiveCache(old, incoming) {
     if (!versions.some(v=>jsonEqual(v.record,record))) versions.push({saved: new Date().toISOString(), record});
   }
 }
-mergeProg = function(code, inc) {
+function mergeProg(code, inc) {
   if (!inc || typeof inc !== 'object') return;
   const existed = DB.prog[code];
   if (!existed) { DB.prog[code] = structuredClone(inc); return; }
@@ -2815,7 +2922,7 @@ mergeProg = function(code, inc) {
     });
   }
   merge(existed,inc,[]);
-};
+}
 function fillIssues(c) {
   const a=[...(c.extra?.audit_notes||[])];
   if (c.lat==null || c.lon==null) a.push('Posted coordinates missing');
@@ -2841,34 +2948,39 @@ function syncReviewHTML() {
   ${pending.map(c=>`<details><summary>${esc(c.code)} · ${esc(c.path.join(' / '))}</summary><p>Current: <code>${esc(JSON.stringify(c.local))}</code></p><p>Imported: <code>${esc(JSON.stringify(c.incoming))}</code></p><button class="btn sm" data-act="resolve-sync" data-id="${esc(c.id)}" data-side="local">Keep current</button> <button class="btn sm" data-act="resolve-sync" data-id="${esc(c.id)}" data-side="incoming">Use imported</button></details>`).join('')}
   <details><summary>Missing data and unmatched progress</summary>${incomplete.map(c=>`<p><b>${esc(c.code)}</b>: ${fillIssues(c).map(esc).join(' · ')}</p>`).join('')}</details></div>`;
 }
-const originalImgGet = imgGet;
-imgGet = async function(id) { const b=await originalImgGet(id); if(b) return b; const data=EMBEDDED_PENDING.get(id)||DB.image_payloads?.[id]; if(data) { try{return dataURLToBlob(data);}catch(e){} } return null; };
 async function cacheRemoteImage(im) {
-  if (await imgGet(im.id)) return true;
+  if (await imgGetStored(im.id)) return true;
+  const existing=await imgGet(im.id);
+  if(existing)return imgPut(im.id,existing);
   if (!im.url || !/^https?:/i.test(im.url)) return false;
   try {
     const response=await fetch(im.url,{mode:'cors',signal:AbortSignal.timeout(20000)});
     if(!response.ok) throw Error('HTTP '+response.status);
     const blob=await response.blob(); if(!blob.type.startsWith('image/')) throw Error('Not an image');
-    await imgPut(im.id,blob); im.bytes=blob.size; return true;
+    const durable=await imgPut(im.id,blob); im.bytes=blob.size; return durable;
   } catch(e) { im.offline_error=String(e.message||e); return false; }
 }
-const originalImgURL=imgURL;
-imgURL=async function(im) {
-  // Embedded and cached images are preferred over remote URLs.
-  // Bulk download is explicit in Sync so rendering never stalls on a remote host.
-  return originalImgURL(im);
-};
 async function auditImages(download) {
-  const images=Object.values(DB.caches).flatMap(c=>c.images||[]); let ready=0,missing=0;
-  for(const im of images) {
-    if(await imgGet(im.id) || (download && await cacheRemoteImage(im))) { ready++; delete im.offline_error; } else missing++;
-    const n=document.getElementById('offline-status'); if(n)n.textContent=`${ready} images available locally · ${missing} unavailable · checked ${ready+missing}/${images.length}`;
-  }
+  const images=Object.values(DB.caches).flatMap(c=>c.images||[]), groups=new Map(); let ready=0,missing=0,cursor=0;
+  for(const im of images){if(!groups.has(im.id))groups.set(im.id,[]);groups.get(im.id).push(im);}
+  const tasks=[...groups.values()];
+  const worker=async()=>{
+    while(cursor<tasks.length){
+      const group=tasks[cursor++];let available=!!(await imgGetStored(group[0].id));
+      if(!available&&download)for(const im of group){if(await cacheRemoteImage(im)){available=true;break;}}
+      if(available){ready+=group.length;group.forEach(im=>delete im.offline_error);}else missing+=group.length;
+      const n=document.getElementById('offline-status');if(n)n.textContent=`${ready} images available locally · ${missing} unavailable · checked ${ready+missing}/${images.length}`;
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(3,tasks.length)},worker));
   save(); return {ready,missing};
 }
-buildSaveFull=async function(scope,withImages) {
+async function buildSaveFull(scope,withImages) {
   const out=structuredClone(buildSave(scope)); const missing=[];
+  if(withImages){
+    const referenced=new Set([...out.caches.flatMap(c=>(c.images||[]).map(im=>im.id)),...(out.media_archive||[]).map(im=>im.id)]);
+    for(const versions of Object.values(out.recovery||{}))for(const version of versions||[])for(const im of version.record?.images||[])if(!referenced.has(im.id)){out.media_archive.push({...im});referenced.add(im.id);}
+  }
   if(withImages) for(const c of out.caches) for(const im of c.images||[]) {
     const b=await imgGet(im.id); if(b) im.data=await blobToDataURL(b); else missing.push({code:c.code,id:im.id,url:im.url||'',reason:im.offline_error||'Image is not stored on this device'});
   }
@@ -2878,12 +2990,12 @@ buildSaveFull=async function(scope,withImages) {
   out.portability={checked:new Date().toISOString(),images_included:!!withImages,missing_images:missing};
   if(missing.length) toast(missing.length+' images are not stored offline. Their references are preserved in the export.');
   return out;
-};
+}
 document.addEventListener('click',async e=>{
   const el=e.target.closest('[data-act]'); if(!el)return;
   if(el.dataset.act==='resolve-sync') {
     const c=(DB.conflicts||[]).find(x=>x.id===el.dataset.id); if(!c)return;
-    if(el.dataset.side==='incoming') { let target=PR(c.code); for(const key of c.path.slice(0,-1)) { if(!target[key] || typeof target[key]!=='object')target[key]={}; target=target[key]; } target[c.path.at(-1)]=structuredClone(c.incoming); }
+    if (!Array.isArray(c.path)||!c.path.length||c.path.some(k=>typeof k!=='string'||['__proto__','constructor','prototype'].includes(k))||!Object.hasOwn(DB.caches,c.code)){toast('Cannot resolve an invalid or missing cache conflict');return;} if(el.dataset.side==='incoming') { let target=PR(c.code); for(const key of c.path.slice(0,-1)) { if(!target[key] || typeof target[key]!=='object')target[key]={}; target=target[key]; } target[c.path.at(-1)]=structuredClone(c.incoming); }
     c.resolved=true; c.chosen=el.dataset.side; c.resolved_at=new Date().toISOString(); save(); render();
   }
   if(['offline-all','image-audit'].includes(el.dataset.act)) { el.disabled=true; try{await auditImages(el.dataset.act==='offline-all');}finally{el.disabled=false;} }
@@ -2902,12 +3014,13 @@ function buildTextSave(scope) {
   return out;
 }
 async function buildImagePack(scope) {
-  const save=buildTextSave(scope), refs=new Map();
+  const save=buildSave(scope), refs=new Map();
   for(const c of save.caches)for(const im of c.images||[]) {
     const existing=refs.get(im.id); if(existing)existing.cache_codes.push(c.code); else refs.set(im.id,{...im,cache_codes:[c.code]});
   }
-  for(const im of DB.mediaArchive||[])if(!refs.has(im.id))refs.set(im.id,{...im});
-  for(const id of Object.keys(DB.image_payloads||{}))if(!refs.has(id))refs.set(id,{id});
+  for(const versions of Object.values(save.recovery||{}))for(const version of versions||[])for(const im of version.record?.images||[])if(!refs.has(im.id))refs.set(im.id,{...im});
+  for(const im of save.media_archive||[])if(!refs.has(im.id))refs.set(im.id,{...im});
+  for(const id of Object.keys(save.image_payloads||{}))if(!refs.has(id))refs.set(id,{id});
   const images=[],missing=[];
   for(const im of refs.values()) { const blob=await imgGet(im.id); if(blob)images.push({...im,data:await blobToDataURL(blob)}); else missing.push(im); }
   return {format:'geocache-field-images',version:1,exported:new Date().toISOString(),images,missing};
@@ -2919,7 +3032,7 @@ async function importImagePack(pack) {
     if(!im || typeof im.id!=='string' || !im.id || typeof im.data!=='string' || !/^data:image\//.test(im.data))throw Error('Invalid image entry');
     const blob=dataURLToBlob(im.data);if(!blob)throw Error('Unreadable image');return {im,blob};
   });}catch(e){return {ok:false,msg:'Image pack could not be read: '+e.message};}
-  DB.mediaArchive=DB.mediaArchive||[];let added=0,kept=0,alternates=0;
+  DB.mediaArchive=DB.mediaArchive||[];let added=0,kept=0,alternates=0,temporary=0;
   const digest=async blob=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))).map(x=>x.toString(16).padStart(2,'0')).join('');
   for(const {im,blob} of items) {
     const meta={...im};delete meta.data;
@@ -2928,13 +3041,13 @@ async function importImagePack(pack) {
       const signature=await digest(blob);
       if(await digest(old)!==signature) {
         meta.original_id=im.id;meta.id=im.id+'-alternative-'+signature.slice(0,16);
-        await imgPut(meta.id,blob);alternates++;
-      } else kept++;
-    } else {await imgPut(im.id,blob);added++;}
+        if(await imgPut(meta.id,blob))alternates++;else temporary++;
+      } else if(await imgGetStored(im.id))kept++;else if(await imgPut(im.id,blob))added++;else temporary++;
+    } else {if(await imgPut(im.id,blob))added++;else temporary++;}
     if(!DB.mediaArchive.some(x=>x.id===meta.id))DB.mediaArchive.push(meta);
   }
   for(const im of pack.missing||[])if(im?.id && !DB.mediaArchive.some(x=>x.id===im.id))DB.mediaArchive.push(im);
-  save();return {ok:true,msg:`Image pack imported: ${added} stored, ${kept} already available, ${alternates} differing versions retained separately. Answers, lists and progress are unchanged.`};
+  save();return {ok:true,msg:`Image pack imported: ${added} stored, ${kept} already available, ${alternates} differing versions retained separately.${temporary?' '+temporary+' images only in memory; export before closing.':''} Answers, lists and progress are unchanged.`};
 }
 async function readSaveFile(file) {
   const magic=new Uint8Array(await file.slice(0,2).arrayBuffer());
