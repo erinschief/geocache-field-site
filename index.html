@@ -1714,11 +1714,20 @@ async function saveOffline(code, i) {                  // best effort for linked
   try { const r = await fetch(im.url, {mode: 'cors'}); if (!r.ok) throw 0; const p = await prepImage(await r.blob()); const durable=await imgPut(im.id,p.blob); im.w=p.w;im.h=p.h;save();toast(durable?'Saved on this device':'Image is temporary — export before closing'); }
   catch (e) { toast('That image host blocks saving. Screenshot it and attach the screenshot instead.'); }
 }
+async function hydrateThumbnail(el) {
+  const code=el.closest('[data-code]')?.dataset.code, im=code&&C(code)&&(C(code).images||[]).find(x=>x.id===el.dataset.imgid);
+  if(!im)return;
+  const u=await imgURL(im);if(!el.isConnected)return;if(u)el.src=u;else el.parentElement?.classList.add('missing');
+}
+let THUMB_OBSERVER=null;
 function hydrateImages(root) {
-  (root || document).querySelectorAll('img[data-imgid]').forEach(async el => {
-    const code = el.closest('[data-code]') && el.closest('[data-code]').dataset.code, im = code && C(code) && (C(code).images || []).find(x => x.id === el.dataset.imgid);
-    if (!im) return; const u = await imgURL(im); if (!el.isConnected) return; if (u) el.src = u; else el.parentElement?.classList.add('missing');
-  });
+  // Each render has new elements. Stop observing detached cards so they cannot accumulate.
+  const images=(root||document).querySelectorAll('img[data-imgid]');
+  if(!globalThis.IntersectionObserver){images.forEach(hydrateThumbnail);return;}
+  if(!THUMB_OBSERVER)THUMB_OBSERVER=new IntersectionObserver(entries=>{
+    for(const entry of entries)if(entry.isIntersecting||!entry.target.isConnected){THUMB_OBSERVER.unobserve(entry.target);if(entry.target.isConnected)hydrateThumbnail(entry.target);}
+  },{rootMargin:'200px'});
+  images.forEach(el=>THUMB_OBSERVER.observe(el));
 }
 function imageStats() {
   let n = 0, bytes = 0; Object.values(DB.caches).forEach(c => (c.images || []).forEach(im => { if (!im.url || IMG.urls[im.id] || im.bytes) { n++; bytes += im.bytes || 0; } }));
@@ -2098,7 +2107,7 @@ function hintLinksHTML(code) {
   return `${c.hint && !deferHint ? `<details><summary>Hint</summary><div class="desc">${esc(c.hint)}</div></details>` : ''}${ls.length ? `<details><summary>Links in the listing (${ls.length})</summary><div class="linklist">${ls.map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.text.length > 70 ? l.text.slice(0, 68) + '…' : l.text)}</a>`).join('')}</div></details>` : ''}`;
 }
 function waypointsHTML(code) {         // waypoints that aren't already shown inside a stage
-  const c = C(code), all = c.waypoints || [], rest = all.filter(w => wpStage(c, w) < 0); if (!rest.length) return '';
+  const c = C(code), all = c.waypoints || [], rest = all.filter(w => wpStage(c, w) < 0 && (!isMetroTour(code)||!METRO_STATIONS.some(s=>s.prefixes.includes(w.prefix)))); if (!rest.length) return '';
   return `<details ${(c.stages || []).length ? '' : 'open'}><summary>Waypoints on the listing (${rest.length})</summary>${rest.map(wpHTML).join('')}</details>`;
 }
 function imagesHTML(code) {
@@ -2117,7 +2126,7 @@ function stageLoc(code, i) {
   const original=parseLoc(prog(code).st?.[st.id]?.original||c.original_coords||'');
   if(i===0 && c.extra?.coords_corrected && (!st.coords || st.coords===c.coords)){if(original)return {lat:original[0],lon:original[1],src:'original coordinates'};return firstCachePosition(c);}
   if (st.coords) { const p = parseLoc(st.coords); if (p) return {lat: p[0], lon: p[1], src: 'listed coordinates'}; }
-  const w = (c.waypoints || []).find(x => wpStage(c, x) === i && x.lat != null); if (w) return {lat: w.lat, lon: w.lon, src: 'listed waypoint' + (w.name ? ' · ' + w.name : '')};
+  const w = (c.waypoints || []).find(x => wpStage(c, x) === i && Number.isFinite(x.lat) && Number.isFinite(x.lon) && Math.abs(x.lat)<=90 && Math.abs(x.lon)<=180); if (w) return {lat: w.lat, lon: w.lon, src: 'listed waypoint' + (w.name ? ' · ' + w.name : '')};
   if(stageIsFinal(c,st) && (st.N || st.S || st.choices?.length || st.offset || st.manual_coords)){const result=stageResult(code,st.id);if(result?.lat!=null)return {lat:result.lat,lon:result.lon,src:'final calculated from saved stage values'};}
   if (i === 0) return firstCachePosition(c);
   const prev = c.stages[i - 1];
@@ -2133,9 +2142,10 @@ function updNextUp(code) {
     : `<div class="nu"><div><b>Next up · ${esc(title)}</b><small>Location not known yet — ${i > 0 ? 'finish the previous stage’s puzzle to get it' : 'no posted coordinates on this cache'}.</small></div></div>`;
 }
 function wpHTML(w) {
-  const nm = w.name || w.text || 'Waypoint', pos = w.lat != null ? dmText(w.lat, w.lon) : '';
+  const valid=Number.isFinite(w.lat)&&Number.isFinite(w.lon)&&Math.abs(w.lat)<=90&&Math.abs(w.lon)<=180;
+  const nm = w.name || w.text || 'Waypoint', pos = valid ? dmText(w.lat, w.lon) : '';
   return `<div class="wp"><div class="wpt"><b>${esc((w.prefix ? w.prefix + ' · ' : '') + nm)}</b><small>${esc([w.type, pos || (w.code ? '' : 'coordinates not listed')].filter(Boolean).join(' · '))}</small>${w.note ? `<div class="hint">${esc(w.note)}</div>` : ''}</div>
-    ${w.lat != null ? navBtns(w.lat, w.lon, nm) : ''}</div>`;
+    ${valid ? navBtns(w.lat, w.lon, nm) : ''}</div>`;
 }
 const EDITMD = {};     // transient: which stage's text is in edit mode
 function mdField(code, sid, field, text, rows, label) {
@@ -2345,9 +2355,10 @@ function advanceCompletedStage(code, sid, metro = false) {
 function autogrow(el) { el.style.height = 'auto'; el.style.height = Math.max(44, el.scrollHeight) + 'px'; }
 function rerenderCard(code) {
   const el = document.getElementById('card-' + code); if (!el) return render();
-  captureCacheDisclosures(code);el.outerHTML = cardHTML(code, fieldCodes().indexOf(code)); afterCardRender(code); refreshHeader();
+  captureCacheDisclosures(code);el.querySelectorAll('img[data-imgid]').forEach(img=>THUMB_OBSERVER?.unobserve(img));el.outerHTML = cardHTML(code, fieldCodes().indexOf(code)); afterCardRender(code); refreshHeader();
 }
 function renderField() {
+  THUMB_OBSERVER?.disconnect();
   NEARBY.orderPos=NEARBY.pos?[NEARBY.pos.latitude,NEARBY.pos.longitude]:null;
   if (!Object.keys(DB.caches).length) { $('#app').innerHTML = `<div class="panel empty"><h1>Welcome</h1><p>Your library is empty. Use the ⇄ button at the top right to import a save, a Playwright export, or a single cache from your Shortcut.</p></div>`; return; }
   if (UI.fieldCache && C(UI.fieldCache)) { $('#app').innerHTML = cardHTML(UI.fieldCache, 0); afterCardRender(UI.fieldCache); return; }
@@ -2532,6 +2543,7 @@ function renderData() {
   PENDING_IMPORT = '';
 }
 function render() {
+  THUMB_OBSERVER?.disconnect();
   upgradeMetroTour();
   ['plan', 'field', 'data'].forEach(t => $('#t-' + t).classList.toggle('on', UI.tab === t));
   UI.tab === 'plan' ? renderPlan() : UI.tab === 'data' ? renderData() : renderField();
@@ -2949,15 +2961,26 @@ async function cacheRemoteImage(im) {
   } catch(e) { im.offline_error=String(e.message||e); return false; }
 }
 async function auditImages(download) {
-  const images=Object.values(DB.caches).flatMap(c=>c.images||[]); let ready=0,missing=0;
-  for(const im of images) {
-    if(await imgGetStored(im.id) || (download && await cacheRemoteImage(im))) { ready++; delete im.offline_error; } else missing++;
-    const n=document.getElementById('offline-status'); if(n)n.textContent=`${ready} images available locally · ${missing} unavailable · checked ${ready+missing}/${images.length}`;
-  }
+  const images=Object.values(DB.caches).flatMap(c=>c.images||[]), groups=new Map(); let ready=0,missing=0,cursor=0;
+  for(const im of images){if(!groups.has(im.id))groups.set(im.id,[]);groups.get(im.id).push(im);}
+  const tasks=[...groups.values()];
+  const worker=async()=>{
+    while(cursor<tasks.length){
+      const group=tasks[cursor++];let available=!!(await imgGetStored(group[0].id));
+      if(!available&&download)for(const im of group){if(await cacheRemoteImage(im)){available=true;break;}}
+      if(available){ready+=group.length;group.forEach(im=>delete im.offline_error);}else missing+=group.length;
+      const n=document.getElementById('offline-status');if(n)n.textContent=`${ready} images available locally · ${missing} unavailable · checked ${ready+missing}/${images.length}`;
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(3,tasks.length)},worker));
   save(); return {ready,missing};
 }
 async function buildSaveFull(scope,withImages) {
   const out=structuredClone(buildSave(scope)); const missing=[];
+  if(withImages){
+    const referenced=new Set([...out.caches.flatMap(c=>(c.images||[]).map(im=>im.id)),...(out.media_archive||[]).map(im=>im.id)]);
+    for(const versions of Object.values(out.recovery||{}))for(const version of versions||[])for(const im of version.record?.images||[])if(!referenced.has(im.id)){out.media_archive.push({...im});referenced.add(im.id);}
+  }
   if(withImages) for(const c of out.caches) for(const im of c.images||[]) {
     const b=await imgGet(im.id); if(b) im.data=await blobToDataURL(b); else missing.push({code:c.code,id:im.id,url:im.url||'',reason:im.offline_error||'Image is not stored on this device'});
   }
