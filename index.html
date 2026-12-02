@@ -754,7 +754,11 @@ function remapAnswers(code, oldQs, newQs) {
 /* ---------- import / export ---------- */
 const UNDO_KEY = KEY + ':undo';
 async function importSave(text, o) {
-  let d; try { d = JSON.parse(text); } catch (e) { return {ok: false, msg: 'Not valid JSON — ' + e.message}; }
+  let d; try { d = JSON.parse(text, (key,value)=>{
+    if(['__proto__','constructor','prototype'].includes(key))throw Error('Unsafe object property: '+key);
+    return value;
+  }); } catch (e) { return {ok: false, msg: 'Invalid save JSON — ' + e.message}; }
+  if(Array.isArray(d?.conflicts) && d.conflicts.some(c=>!Array.isArray(c.path)||!c.path.length||c.path.some(k=>typeof k!=='string'||['__proto__','constructor','prototype'].includes(k))))return {ok:false,msg:'Invalid recovery conflict path; nothing changed.'};
   if (d?.format === 'geocache-field-images') return importImagePack(d);
   if (d?.format && d.format !== 'geocache-field-save') return {ok: false, msg: 'This is a different save format; nothing changed.'};
   if (d?.version && d.version > 2) return {ok: false, msg: 'This save uses a newer version. Update the site before importing; nothing changed.'};
@@ -832,8 +836,15 @@ function buildSave(scope) {
   let codes = Object.keys(DB.caches), trips = DB.trips;
   if (scope.startsWith('trip:')) { const t = DB.trips.find(x => x.id === scope.slice(5)); trips = t ? [t] : []; codes = t ? t.codes.filter(c => DB.caches[c]) : []; }
   else if (scope === 'unlisted') { codes = codes.filter(c => !DB.trips.some(t => t.codes.includes(c))); trips = []; }
+  const selected = new Set(codes), all = scope==='all';
   const p = {}; codes.forEach(c => { if (DB.prog[c]) p[c] = DB.prog[c]; });
-  return {...(DB.envelope || {}), media_archive: DB.mediaArchive || [], recovery: DB.recovery || {}, conflicts: DB.conflicts || [], image_payloads: DB.image_payloads || {}, format: 'geocache-field-save', version: 2, exported: new Date().toISOString(),
+  const recovery=all?DB.recovery||{}:Object.fromEntries(Object.entries(DB.recovery||{}).filter(([code])=>selected.has(code)));
+  const imageIds=new Set(codes.flatMap(code=>(DB.caches[code]?.images||[]).map(im=>im.id)));
+  for(const versions of Object.values(recovery))for(const version of versions||[])for(const im of version.record?.images||[])imageIds.add(im.id);
+  const media=all?DB.mediaArchive||[]:(DB.mediaArchive||[]).filter(im=>imageIds.has(im.id)||imageIds.has(im.original_id)||(im.cache_codes||[]).some(code=>selected.has(code))).map(im=>({...im,...(Array.isArray(im.cache_codes)?{cache_codes:im.cache_codes.filter(code=>selected.has(code))}:{})}));
+  for(const im of media)imageIds.add(im.id);
+  const payloads=all?DB.image_payloads||{}:Object.fromEntries(Object.entries(DB.image_payloads||{}).filter(([id])=>imageIds.has(id)));
+  return {...(all?DB.envelope||{}:{}), media_archive: media, recovery, conflicts: all?DB.conflicts||[]:(DB.conflicts||[]).filter(c=>selected.has(c.code)), image_payloads: payloads, format: 'geocache-field-save', version: 2, exported: new Date().toISOString(),
     schema: {questions: ['id', 'n', 'title', 'prompt', 'location', 'context', 'instructions', 'type', 'options', 'answerFields'], questionTypes: ['text', 'textarea', 'number', 'choice', 'confirmation', 'image'], stages: ['id', 'title', 'note', 'desc', 'inputs', 'choices', 'N', 'S', 'W', 'E', 'coords', 'offset', 'checks', 'manual_coords', 'owner_answers', 'finalDetails', 'checker'], stageInputs: ['id','l','L','kind','num','ph','transform'], waypoints: ['id','prefix','name','type','code','coords','lat','lon','note','stage'], progress: ['ans','notes','st','solved','use_saved_final'], stageProgress: ['in','done','base','original','solved'], cacheExtras: ['personal_note', 'links', 'images', 'hint', 'checker']},
     model_processing_guide: MODEL_PROCESSING_GUIDE,
     settings: {north: UI.north || 'true', decl: DECL_VAL(), mapProvider: UI.mapProvider || 'simple', apiKeys: {carto: UI.cartoKey || ''}},
@@ -1216,8 +1227,8 @@ function upgradeStageLayout(c) {
   c.stage_layout_version=2;return true;
 }
 /* stage text format:  "# Title", "note:", "in: Label | ABCD [| date|num|text] [| placeholder]", "choice: Answer | coordinates [| note]", "N:" "S:" "W:" "E:", "coords:", "final:", "checker:" */
-function stagesToText(stages) {
-  return (stages || []).map(s => ['# ' + s.title, s.note && 'note: ' + s.note.replace(/\n/g, ' '),
+function stagesToText(stages, includeIds = true) {
+  return (stages || []).map(s => ['# ' + s.title, includeIds && s.id && 'id: ' + s.id, s.note && 'note: ' + s.note.replace(/\n/g, ' '),
     ...s.inputs.map(d => 'in: ' + [d.l, d.L].concat(d.kind === 'text' ? ['text', d.ph] : d.date ? ['date', d.ph] : d.num ? ['num', d.ph] : d.ph ? ['', d.ph] : []).join(' | ').replace(/( \| )+$/, '')),
     ...(s.choices || []).map(d => 'choice: ' + [d.label, d.coords, d.note].filter(Boolean).join(' | ')),
     s.coords && 'coords: ' + s.coords, s.N && 'N: ' + s.N, s.S && 'S: ' + s.S, s.W && 'W: ' + s.W, s.E && 'E: ' + s.E,
@@ -1230,17 +1241,40 @@ function textToStages(text, prev) {
     const t = line.trim(); if (!t) return;
     if (t[0] === '#') { cur = mk(t.replace(/^#+\s*/, '') || 'Stage'); out.push(cur); return; }
     if (!cur) { cur = mk('Stage 1'); out.push(cur); }
-    const m = t.match(/^(note|in|choice|coords|final|checker|N|S|W|E)\s*:\s*(.*)$/i); if (!m) return;
+    const m = t.match(/^(id|note|in|choice|coords|final|checker|N|S|W|E)\s*:\s*(.*)$/i); if (!m) return;
     const k = m[1].toLowerCase(), v = m[2].trim();
-    if (k === 'note') cur.note = v; else if (k === 'coords') cur.coords = v; else if (k === 'final') cur.finalDetails = v;
+    if (k === 'id') cur.id = safeImportId(v,'stage'); else if (k === 'note') cur.note = v; else if (k === 'coords') cur.coords = v; else if (k === 'final') cur.finalDetails = v;
     else if (k === 'checker') { const p = v.split('|').map(x => x.trim()); if (p.length === 1) cur.checker.push({label: /certitude/i.test(p[0]) ? 'Certitude' : 'Coordinate checker', url: p[0]}); else if (p[1]) cur.checker.push({label: p[0] || 'Coordinate checker', url: p[1]}); }
     else if (k === 'in') { const p = v.split('|').map(x => x.trim()); if (p[1] || (p[2] || '').toLowerCase() === 'text') { const f = (p[2] || '').toLowerCase();
       cur.inputs.push({l: p[0], L: p[1].toUpperCase(), date: f === 'date', num: f === 'num', kind: f === 'text' ? 'text' : '', ph: p[3] || (['date', 'num', 'text'].includes(f) ? '' : p[2] || '')}); } }
     else if (k === 'choice') { const p = v.split('|').map(x => x.trim()); if (p[0] && p[1]) cur.choices.push({id: 'c' + (cur.choices.length + 1), label: p[0], coords: p[1], note: p[2] || ''}); }
     else cur[k.toUpperCase()] = v;
   });
-  out.forEach((s, i) => { const old = (prev || [])[i]; s.id = old ? old.id : 's' + (i + 1) + uid().slice(-3); if (old) { for(const def of s.inputs){const prior=old.inputs.find(x=>x.L && x.L===def.L);if(prior?.transform)def.transform=structuredClone(prior.transform);}
-    for(const key of ['offset','checks','manual_coords','owner_answers'])if(old[key]!=null)s[key]=old[key]; s.desc = old.desc; if (!s.finalDetails) s.finalDetails = old.finalDetails || ''; if (!s.checker.length) s.checker = old.checker || []; } });
+  const previous=prev||[], used=new Set(), reserved=new Set(out.map(stage=>stage.id).filter(Boolean));
+  if(reserved.size!==out.filter(stage=>stage.id).length)throw Error('Duplicate stage IDs. Each stage needs its own ID.');
+  out.forEach((stage,i)=>{
+    const matches=previous.filter(old=>old.title===stage.title && !used.has(old.id) && !reserved.has(old.id));
+    const old=stage.id?previous.find(old=>old.id===stage.id):matches.length===1 && out.filter(x=>x.title===stage.title).length===1?matches[0]:null;
+    stage.id=stage.id||old?.id||'s'+(i+1)+uid();
+    if(used.has(stage.id))throw Error('Duplicate stage ID: '+stage.id); used.add(stage.id);
+    if(!old)return;
+    const inputs=stage.inputs.map(def=>{
+      const matches=old.inputs.filter(x=>def.L?x.L===def.L:!x.L&&x.l===def.l);
+      return matches.length===1?{...matches[0],...def}:def;
+    });
+    const choiceIds=new Set();
+    const choices=stage.choices.map(choice=>{
+      const matches=(old.choices||[]).filter(x=>x.label===choice.label&&x.coords===choice.coords);
+      const id=matches.length===1&&!choiceIds.has(matches[0].id)?matches[0].id:'c'+uid();
+      choiceIds.add(id);
+      return matches.length===1?{...matches[0],...choice,id}:{...choice,id};
+    });
+    const parsed={...stage,inputs,choices,desc:old.desc||''};
+    if(stage.note===String(old.note||'').replace(/\n/g,' '))parsed.note=old.note;
+    if(!stage.finalDetails)parsed.finalDetails=old.finalDetails||'';
+    if(!stage.checker.length)parsed.checker=old.checker||[];
+    Object.assign(stage,{...old,...parsed});
+  });
   return out;
 }
 
@@ -2602,7 +2636,7 @@ document.addEventListener('click', async e => {
     closeModal(); save(); rerenderCard(code); renderDrawer(); return;
   }
   if (act === 'edit-stages') { stagesModal(code); return; }
-  if (act === 'suggest') { const c = C(code), st = suggestStages(c), box = g('stext'); if (!st.length) { toast('No formulas or coordinates found in the description. Add stages by hand or use the AI prompt in Sync.'); return; } if (box.value.trim() && ARMED !== 'sug') { ARMED = 'sug'; el.textContent = 'Tap again to replace the text below'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Suggest from description'; }, 3500); return; } ARMED = ''; box.value = stagesToText(st); toast(st.length + ' stage' + (st.length > 1 ? 's' : '') + ' suggested — check them'); return; }
+  if (act === 'suggest') { const c = C(code), st = suggestStages(c), box = g('stext'); if (!st.length) { toast('No formulas or coordinates found in the description. Add stages by hand or use the AI prompt in Sync.'); return; } if (box.value.trim() && ARMED !== 'sug') { ARMED = 'sug'; el.textContent = 'Tap again to replace the text below'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Suggest from description'; }, 3500); return; } ARMED = ''; box.value = stagesToText(st,false); toast(st.length + ' stage' + (st.length > 1 ? 's' : '') + ' suggested — check them'); return; }
   if (act === 'stages-ok') { C(code).auto_stages = false; save(); rerenderCard(code); return; }
   if (act === 'copy-prompt') { await copyText(AI_PROMPT); return; }
   if (act === 'edit-notes') { const k = code + '|_notes'; EDITMD[k] = !EDITMD[k]; const open = [...document.querySelectorAll(`#card-${code} details.stage`)].map(d => d.open); rerenderCard(code); document.querySelectorAll(`#card-${code} details.stage`).forEach((d, i) => { d.open = open[i] || d.open; }); if (EDITMD[k]) { const t = document.querySelector(`#card-${code} .mdta[data-mdf="${code}|_|notes"]`); if (t) t.focus(); } return; }
@@ -2614,7 +2648,7 @@ document.addEventListener('click', async e => {
     const before=[...t.codes];if (!t.codes.includes(code)) t.codes.push(code);
     closeModal();save();render();tripUndo(t,before,'Added to '+t.name); return;
   }
-  if (act === 'savestages') { const c = C(code); const previous=c.stages; c.stages = textToStages(g('stext').value, previous); remapStageInputs(code,previous,c.stages); c.auto_stages = false; closeModal(); save(); rerenderCard(code); return; }
+  if (act === 'savestages') { const c = C(code); const previous=c.stages; try { c.stages = textToStages(g('stext').value, previous); } catch(err) { toast(err.message); return; } remapStageInputs(code,previous,c.stages); c.auto_stages = false; closeModal(); save(); rerenderCard(code); return; }
   if (act === 'remove-cache') {
     openModal(`<h2>Remove from library?</h2><p>“${esc(C(code).name)}” and its saved answers will be deleted from this browser. Export first if you want a copy.</p>
       <div class="btns"><button class="btn danger" data-act="confirm-remove" data-code="${code}">Remove</button><button class="btn" data-act="closemodal">Cancel</button></div>`); return;
@@ -2897,7 +2931,7 @@ document.addEventListener('click',async e=>{
   const el=e.target.closest('[data-act]'); if(!el)return;
   if(el.dataset.act==='resolve-sync') {
     const c=(DB.conflicts||[]).find(x=>x.id===el.dataset.id); if(!c)return;
-    if(el.dataset.side==='incoming') { let target=PR(c.code); for(const key of c.path.slice(0,-1)) { if(!target[key] || typeof target[key]!=='object')target[key]={}; target=target[key]; } target[c.path.at(-1)]=structuredClone(c.incoming); }
+    if (!Array.isArray(c.path)||!c.path.length||c.path.some(k=>typeof k!=='string'||['__proto__','constructor','prototype'].includes(k))||!Object.hasOwn(DB.caches,c.code)){toast('Cannot resolve an invalid or missing cache conflict');return;} if(el.dataset.side==='incoming') { let target=PR(c.code); for(const key of c.path.slice(0,-1)) { if(!target[key] || typeof target[key]!=='object')target[key]={}; target=target[key]; } target[c.path.at(-1)]=structuredClone(c.incoming); }
     c.resolved=true; c.chosen=el.dataset.side; c.resolved_at=new Date().toISOString(); save(); render();
   }
   if(['offline-all','image-audit'].includes(el.dataset.act)) { el.disabled=true; try{await auditImages(el.dataset.act==='offline-all');}finally{el.disabled=false;} }
@@ -2916,12 +2950,13 @@ function buildTextSave(scope) {
   return out;
 }
 async function buildImagePack(scope) {
-  const save=buildTextSave(scope), refs=new Map();
+  const save=buildSave(scope), refs=new Map();
   for(const c of save.caches)for(const im of c.images||[]) {
     const existing=refs.get(im.id); if(existing)existing.cache_codes.push(c.code); else refs.set(im.id,{...im,cache_codes:[c.code]});
   }
-  for(const im of DB.mediaArchive||[])if(!refs.has(im.id))refs.set(im.id,{...im});
-  for(const id of Object.keys(DB.image_payloads||{}))if(!refs.has(id))refs.set(id,{id});
+  for(const versions of Object.values(save.recovery||{}))for(const version of versions||[])for(const im of version.record?.images||[])if(!refs.has(im.id))refs.set(im.id,{...im});
+  for(const im of save.media_archive||[])if(!refs.has(im.id))refs.set(im.id,{...im});
+  for(const id of Object.keys(save.image_payloads||{}))if(!refs.has(id))refs.set(id,{id});
   const images=[],missing=[];
   for(const im of refs.values()) { const blob=await imgGet(im.id); if(blob)images.push({...im,data:await blobToDataURL(blob)}); else missing.push(im); }
   return {format:'geocache-field-images',version:1,exported:new Date().toISOString(),images,missing};
