@@ -1597,7 +1597,7 @@ function completionConfetti(from, localOnly=false) {
 }
 
 /* ================= images: blobs in IndexedDB, metadata in the cache record ================= */
-const IMG = {db: null, opening: null, mem: {}, urls: {}};
+const IMG = {db: null, opening: null, mem: Object.create(null), urls: Object.create(null)};
 function animateToast(t){
   if(matchMedia('(prefers-reduced-motion: reduce)').matches || !t.animate)return;
   // Approved floating prototype: 12px-ish overshoot, centered roll, ~0.96s settle.
@@ -1646,11 +1646,29 @@ async function clearStoredImages(){
     });
   }
   for(const url of Object.values(IMG.urls))URL.revokeObjectURL(url);
-  IMG.urls={};IMG.mem={};EMBEDDED_PENDING.clear();IMG_SINK=[];
+  IMG.urls=Object.create(null);IMG.mem=Object.create(null);EMBEDDED_PENDING.clear();IMAGE_ERRORS.clear();IMG_SINK=[];
 }
 async function imgPut(id, blob) {
-  try { const db = await idb(); await new Promise((res, rej) => { const tx = db.transaction('img', 'readwrite'); tx.objectStore('img').put(blob, id); tx.oncomplete = () => { delete IMG.mem[id]; res(); }; tx.onerror = tx.onabort = () => rej(tx.error || Error('Image transaction aborted')); }); return true; }
-  catch (e) { IMG.mem[id] = blob; if (!IMG.warned) { IMG.warned = true; toast('This browser can’t store images offline — they’ll vanish when you close the page. Export with images to keep them.'); } return false; }
+  let stored = false;
+  try {
+    const db = await idb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('img', 'readwrite');
+      tx.objectStore('img').put(blob, id);
+      tx.oncomplete = resolve;
+      tx.onerror = tx.onabort = () => reject(tx.error || Error('Image transaction aborted'));
+    });
+    delete IMG.mem[id];
+    stored = true;
+  } catch (_) {
+    IMG.mem[id] = blob;
+    if (!IMG.warned) {
+      IMG.warned = true;
+      toast('This browser can’t store images offline — they’ll vanish when you close the page. Export with images to keep them.');
+    }
+  }
+  if (IMG.urls[id]) { URL.revokeObjectURL(IMG.urls[id]); delete IMG.urls[id]; }
+  return stored;
 }
 async function imgGetStored(id) {
   try { const db=await idb(); return await new Promise((res,rej)=>{const rq=db.transaction('img').objectStore('img').get(id);rq.onsuccess=()=>res(rq.result||null);rq.onerror=()=>rej(rq.error);}); } catch (_) {return null;}
@@ -1658,7 +1676,11 @@ async function imgGetStored(id) {
 async function imgGet(id) {
   if (IMG.mem[id]) return IMG.mem[id];
   const blob=await imgGetStored(id); if(blob)return blob;
-  const data=EMBEDDED_PENDING.get(id)||DB.image_payloads?.[id]; if(data) { try{return dataURLToBlob(data);}catch(_){} } return null;
+  return embeddedImage(id);
+}
+function embeddedImage(id) {
+  const data = EMBEDDED_PENDING.get(id) || DB.image_payloads?.[id];
+  try { return data ? dataURLToBlob(data) : null; } catch (_) { return null; }
 }
 async function imgDel(id) {
   if (Object.values(DB.caches).some(c=>(c.images||[]).some(im=>im.id===id)) || (DB.mediaArchive||[]).some(im=>im.id===id) || Object.values(DB.recovery||{}).some(versions=>versions.some(v=>(v.record?.images||[]).some(im=>im.id===id)))) return;
@@ -1709,11 +1731,6 @@ async function rotateImage(code, i) {
   if (IMG.urls[im.id]) { URL.revokeObjectURL(IMG.urls[im.id]); delete IMG.urls[im.id]; }
   delete im.url; [im.w, im.h] = [cv.width, cv.height]; save();
 }
-async function saveOffline(code, i) {                  // best effort for linked (remote) images
-  const im = C(code).images[i]; if (!im.url) return;
-  try { const r = await fetch(im.url, {mode: 'cors'}); if (!r.ok) throw 0; const p = await prepImage(await r.blob()); const durable=await imgPut(im.id,p.blob); im.w=p.w;im.h=p.h;save();toast(durable?'Saved on this device':'Image is temporary — export before closing'); }
-  catch (e) { toast('That image host blocks saving. Screenshot it and attach the screenshot instead.'); }
-}
 async function hydrateThumbnail(el) {
   const code=el.closest('[data-code]')?.dataset.code, im=code&&C(code)&&(C(code).images||[]).find(x=>x.id===el.dataset.imgid);
   if(!im)return;
@@ -1729,11 +1746,6 @@ function hydrateImages(root) {
   },{rootMargin:'200px'});
   images.forEach(el=>THUMB_OBSERVER.observe(el));
 }
-function imageStats() {
-  let n = 0, bytes = 0; Object.values(DB.caches).forEach(c => (c.images || []).forEach(im => { if (!im.url || IMG.urls[im.id] || im.bytes) { n++; bytes += im.bytes || 0; } }));
-  return {n, mb: bytes / 1048576};
-}
-
 /* ---- full-screen viewer: pinch / drag / wheel / double-tap ---- */
 const VW = {code: null, i: 0, s: 1, s0: 1, tx: 0, ty: 0, pts: new Map(), pd: 0, nw: 0, nh: 0, arm: false};
 async function openViewer(code, i) {
@@ -2508,10 +2520,10 @@ function renderData() {
   $('#app').innerHTML = `
   <div class="panel"><h1>Sync, import &amp; export</h1>
     <p class="note" style="margin-top:0">Everything — caches with their descriptions, questions, answers, photo notes, multi-cache stages and formulas, lists, progress, and any saved map API key — lives in this browser as plain JSON. Export it anytime; it isn’t locked to this app. ${age == null ? 'No backup exported yet.' : `Last export: ${age === 0 ? 'today' : age + ' days ago'}.`} Treat exports containing an API key as private.</p>
-    <h3>Export</h3><p class="note">Download includes stored images by default. Use Save images offline while online to download listing images once. Map tiles and external checker pages still need a connection.</p><div class="btns"><button class="btn" data-act="offline-all">Save images offline</button><button class="btn" data-act="image-audit">Check offline images</button></div><div id="offline-status" class="note" role="status"></div>
+    <h3>Export</h3><p class="note">Image backups include the bytes this app can read. A linked image can display even when its host blocks offline saving. Check offline images to see what can be backed up, or save listing images while online.</p><div class="btns"><button class="btn" data-act="offline-all">Save images offline</button><button class="btn" data-act="image-audit">Check offline images</button></div><div id="offline-status" class="note" role="status"></div><div id="offline-details"></div>
     <select id="expscope">${[['all', 'Everything'], ...DB.trips.map(t => ['trip:' + t.id, 'List: ' + listTitle(t)]), ['unlisted', 'Caches not in a list']].map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select>
-    ${true ? `<label class="chk"><input type="checkbox" id="expimg" checked> Include stored images (${imageStats().n}${imageStats().mb ? ' · ' + imageStats().mb.toFixed(1) + ' MB' : ''})</label>` : ''}
-    <div class="btns"><button class="btn pri" data-act="exp-dl">Download .json</button><button class="btn" data-act="exp-copy">Copy to clipboard</button></div>
+    <label class="chk"><input type="checkbox" id="expimg" checked> Include available image files</label>
+    <div class="btns"><button class="btn pri" data-act="exp-dl">Download .json</button><button class="btn" data-act="exp-copy">Copy to clipboard</button></div><div id="json-export-status" class="note" role="status"></div>
     <h3>Smaller portable saves</h3><p class="note">Transfer a small text save for answers, progress and cache details. Transfer its image pack once per device, then again when you add or change photos. Image IDs link the two files. Gzip compression preserves image quality; your existing full JSON backups still work.</p>
     <div class="btns"><button class="btn" data-act="export-text">Download text save</button><button class="btn" data-act="export-media">Download image pack</button><button class="btn" data-act="export-gzip">Download compressed full backup</button></div><div id="portable-status" class="note" role="status"></div>
   </div>
@@ -2714,7 +2726,6 @@ document.addEventListener('click', async e => {
   if (act === 'vfit') { vwFit(); return; }
   if (act === 'vnav') { const n = C(VW.code).images.length; openViewer(VW.code, (VW.i + (+el.dataset.d) + n) % n); return; }
   if (act === 'vrot') { await rotateImage(VW.code, VW.i); openViewer(VW.code, VW.i); return; }
-  if (act === 'vsave') { await saveOffline(VW.code, VW.i); openViewer(VW.code, VW.i); return; }
   if (act === 'vdel') {
     if (ARMED !== 'vdel') { ARMED = 'vdel'; el.dataset.confirm='1';el.setAttribute('aria-label','Confirm delete image');el.title='Tap again to delete';toast('Tap the delete icon again to delete this image'); setTimeout(() => { ARMED = ''; if (el.isConnected) {delete el.dataset.confirm;el.setAttribute('aria-label','Delete image');el.title='Delete image';} }, 3000); return; }
     ARMED = ''; const c = C(VW.code), im = c.images[VW.i]; c.images.splice(VW.i, 1); await imgDel(im.id); save();
@@ -2722,7 +2733,10 @@ document.addEventListener('click', async e => {
   }
   if (act === 'exp-dl' || act === 'exp-copy' || act === 'exp-all') {
     const scope = act === 'exp-all' ? 'all' : (g('expscope') || {value: 'all'}).value, withImg = act === 'exp-all' || !g('expimg') || g('expimg').checked;
-    const text = JSON.stringify(await buildSaveFull(scope, withImg), null, 2);
+    const out = withImg ? await buildSaveFull(scope, true) : buildTextSave(scope);
+    const text = JSON.stringify(out, null, 2);
+    const status = g('json-export-status');
+    if (status && withImg) status.textContent = imageExportSummary(out.portability);
     UI.lastExport = Date.now(); save();
     if (act === 'exp-copy') { await copyText(text); }
     else downloadJSON(text, `geocache-field-${scope.replace(/\W+/g, '-')}-${new Date().toISOString().slice(0, 10)}.json`);
@@ -2883,14 +2897,20 @@ document.addEventListener('change', async e => {
 const EMBEDDED_PENDING = new Map();
 const jsonEqual = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 function preserveEnvelope(d, mode) {
-  const known = new Set(['caches','cache','trips','prog','settings','format','version','exported','recovery','conflicts','image_payloads','media_archive']);
+  const known = new Set(['caches','cache','trips','prog','settings','format','version','exported','recovery','conflicts','image_payloads','media_archive','portability']);
   DB.envelope = DB.envelope || {};
   if (d && !Array.isArray(d)) Object.entries(d).forEach(([k,v]) => { if (!known.has(k)) DB.envelope[k] = v; });
   DB.recovery = DB.recovery || {};
   Object.entries(d?.recovery || {}).forEach(([code, versions]) => { const a = DB.recovery[code] || (DB.recovery[code] = []); versions.forEach(v => { if (!a.some(x=>jsonEqual(x,v))) a.push(v); }); });
   DB.conflicts = DB.conflicts || [];
   (d?.conflicts || []).forEach(c => { if (!DB.conflicts.some(x=>x.id===c.id)) DB.conflicts.push(c); });
-  DB.mediaArchive=DB.mediaArchive||[]; (d?.media_archive||[]).forEach(im=>{if(!DB.mediaArchive.some(x=>x.id===im.id))DB.mediaArchive.push(...normImages([im]));});
+  DB.mediaArchive = DB.mediaArchive || [];
+  const archivedIds = new Set(DB.mediaArchive.map(im => im.id));
+  for (const im of normImages(d?.media_archive)) {
+    if (archivedIds.has(im.id)) continue;
+    DB.mediaArchive.push(im);
+    archivedIds.add(im.id);
+  }
   DB.image_payloads = Object.assign(DB.image_payloads || {}, d?.image_payloads || {});
 }
 function archiveCache(old, incoming) {
@@ -2948,47 +2968,145 @@ function syncReviewHTML() {
   ${pending.map(c=>`<details><summary>${esc(c.code)} · ${esc(c.path.join(' / '))}</summary><p>Current: <code>${esc(JSON.stringify(c.local))}</code></p><p>Imported: <code>${esc(JSON.stringify(c.incoming))}</code></p><button class="btn sm" data-act="resolve-sync" data-id="${esc(c.id)}" data-side="local">Keep current</button> <button class="btn sm" data-act="resolve-sync" data-id="${esc(c.id)}" data-side="incoming">Use imported</button></details>`).join('')}
   <details><summary>Missing data and unmatched progress</summary>${incomplete.map(c=>`<p><b>${esc(c.code)}</b>: ${fillIssues(c).map(esc).join(' · ')}</p>`).join('')}</details></div>`;
 }
-async function cacheRemoteImage(im) {
-  if (await imgGetStored(im.id)) return true;
-  const existing=await imgGet(im.id);
-  if(existing)return imgPut(im.id,existing);
-  if (!im.url || !/^https?:/i.test(im.url)) return false;
-  try {
-    const response=await fetch(im.url,{mode:'cors',signal:AbortSignal.timeout(20000)});
-    if(!response.ok) throw Error('HTTP '+response.status);
-    const blob=await response.blob(); if(!blob.type.startsWith('image/')) throw Error('Not an image');
-    const durable=await imgPut(im.id,blob); im.bytes=blob.size; return durable;
-  } catch(e) { im.offline_error=String(e.message||e); return false; }
+function imageReferences(save) {
+  const refs = new Map();
+  function add(im, code) {
+    if (!im?.id) return;
+    if (!refs.has(im.id)) refs.set(im.id, []);
+    refs.get(im.id).push({im, code});
+  }
+  for (const c of save.caches) for (const im of c.images || []) add(im, c.code);
+  for (const [code, versions] of Object.entries(save.recovery || {}))
+    for (const version of versions || []) for (const im of version.record?.images || []) add(im, code);
+  for (const im of save.media_archive || []) add(im);
+  for (const id of Object.keys(save.image_payloads || {})) if (!refs.has(id)) add({id});
+  return refs;
+}
+async function imageAvailability(id) {
+  if (IMG.mem[id]) return {kind: 'temporary', blob: IMG.mem[id]};
+  const stored = await imgGetStored(id);
+  if (stored) return {kind: 'stored', blob: stored};
+  const embedded = embeddedImage(id);
+  if (embedded) return {kind: DB.image_payloads?.[id] && !EMBEDDED_PENDING.has(id) ? 'embedded' : 'temporary', blob: embedded};
+  return {kind: 'missing'};
+}
+const IMAGE_ERRORS = new Map();
+async function downloadImage(id, refs, current) {
+  if (current.kind === 'stored') return current;
+  if (current.blob) {
+    await imgPut(id, current.blob);
+    return imageAvailability(id);
+  }
+  const urls = new Set(refs.map(({im}) => safeWebURL(im.url)).filter(url => /^https?:/i.test(url)));
+  for (const url of urls) {
+    try {
+      const response = await fetch(url, {mode: 'cors', signal: AbortSignal.timeout(20000)});
+      if (!response.ok) throw Error('Image host returned HTTP ' + response.status);
+      const blob = await response.blob();
+      if (!blob.size || !blob.type.startsWith('image/')) throw Error('The host did not return an image file');
+      const bitmap = await loadBitmap(blob);
+      bitmap.close?.();
+      await imgPut(id, blob);
+      return imageAvailability(id);
+    } catch (err) {
+      IMAGE_ERRORS.set(id, err?.name === 'TypeError' ? 'Download blocked by the host or network' :
+        err?.name === 'TimeoutError' ? 'Download timed out' : err?.message || 'Image file could not be decoded');
+    }
+  }
+  return current;
+}
+function imageIssue(id, refs) {
+  return IMAGE_ERRORS.get(id) || refs.find(({im}) => im.offline_error)?.im.offline_error ||
+    (refs.some(({im}) => im.url) ? 'Only a link is saved' : 'Image file is missing');
 }
 async function auditImages(download) {
-  const images=Object.values(DB.caches).flatMap(c=>c.images||[]), groups=new Map(); let ready=0,missing=0,cursor=0;
-  for(const im of images){if(!groups.has(im.id))groups.set(im.id,[]);groups.get(im.id).push(im);}
-  const tasks=[...groups.values()];
-  const worker=async()=>{
-    while(cursor<tasks.length){
-      const group=tasks[cursor++];let available=!!(await imgGetStored(group[0].id));
-      if(!available&&download)for(const im of group){if(await cacheRemoteImage(im)){available=true;break;}}
-      if(available){ready+=group.length;group.forEach(im=>delete im.offline_error);}else missing+=group.length;
-      const n=document.getElementById('offline-status');if(n)n.textContent=`${ready} images available locally · ${missing} unavailable · checked ${ready+missing}/${images.length}`;
-    }
-  };
-  await Promise.all(Array.from({length:Math.min(3,tasks.length)},worker));
-  save(); return {ready,missing};
+  const tasks = [...imageReferences(buildSave('all'))];
+  const status = document.getElementById('offline-status'), details = document.getElementById('offline-details');
+  const counts = {stored: 0, embedded: 0, temporary: 0, missing: 0};
+  const issues = [];
+  const buttons = document.querySelectorAll('[data-act="offline-all"],[data-act="image-audit"]');
+  buttons.forEach(button => button.disabled = true);
+  if (details) details.replaceChildren();
+  if (status) status.textContent = download ? 'Saving images…' : 'Checking image storage…';
+  let cursor = 0, checked = 0;
+  try {
+    const worker = async () => {
+      while (cursor < tasks.length) {
+        const [id, refs] = tasks[cursor++];
+        let current = await imageAvailability(id);
+        if (download) current = await downloadImage(id, refs, current);
+        counts[current.kind]++;
+        if (current.kind === 'stored' || current.kind === 'embedded') IMAGE_ERRORS.delete(id);
+        if (current.kind === 'missing' || current.kind === 'temporary') issues.push({id, refs, kind: current.kind});
+        checked++;
+        if (status) status.textContent = `Checked ${checked} of ${tasks.length} images…`;
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(3, tasks.length)}, worker));
+    if (status) status.textContent = `${counts.stored + counts.embedded} saved on this device · ${counts.temporary} temporary · ${counts.missing} missing · ${tasks.length} total`;
+    if (details && issues.length) details.innerHTML = `<details><summary>Images that need attention (${issues.length})</summary>
+      <p>Import your image pack to recover multiple images at once. For an individual link, open the source, save the file to your device, then use Choose File below. Export temporary images before closing this page.</p>
+      ${issues.map(({id, refs, kind}) => {
+        const {im, code} = refs[0];
+        const url = refs.map(({im}) => safeWebURL(im.url)).find(value => /^https?:/i.test(value));
+        return `<p><strong>${esc([code, im.caption || im.name || id].filter(Boolean).join(' · '))}</strong><br>
+          ${esc(kind === 'temporary' ? 'Available for export during this session' : imageIssue(id, refs))}
+          ${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open source image</a>` : ''}
+          ${kind === 'missing' ? `<br><label>Choose replacement file <input type="file" accept="image/*" data-offline-file="${esc(id)}"></label>` : ''}</p>`;
+      }).join('')}</details>`;
+    return counts;
+  } finally {
+    buttons.forEach(button => button.disabled = false);
+  }
 }
-async function buildSaveFull(scope,withImages) {
-  const out=structuredClone(buildSave(scope)); const missing=[];
-  if(withImages){
-    const referenced=new Set([...out.caches.flatMap(c=>(c.images||[]).map(im=>im.id)),...(out.media_archive||[]).map(im=>im.id)]);
-    for(const versions of Object.values(out.recovery||{}))for(const version of versions||[])for(const im of version.record?.images||[])if(!referenced.has(im.id)){out.media_archive.push({...im});referenced.add(im.id);}
+document.addEventListener('change', async e => {
+  const input = e.target, id = input.dataset?.offlineFile, file = input.files?.[0];
+  if (!id || !file) return;
+  input.disabled = true;
+  try {
+    if ((await imageAvailability(id)).kind !== 'missing') { await auditImages(false); return; }
+    if (!file.type.startsWith('image/')) throw Error('Choose an image file');
+    const bitmap = await loadBitmap(file);
+    bitmap.close?.();
+    const stored = await imgPut(id, file);
+    await auditImages(false);
+    toast(stored ? 'Image file saved for offline use and backups' : 'Image file is temporary. Export a backup before closing.');
+  } catch (_) {
+    toast('Could not read that image file');
+  } finally {
+    input.value = '';
+    input.disabled = false;
   }
-  if(withImages) for(const c of out.caches) for(const im of c.images||[]) {
-    const b=await imgGet(im.id); if(b) im.data=await blobToDataURL(b); else missing.push({code:c.code,id:im.id,url:im.url||'',reason:im.offline_error||'Image is not stored on this device'});
+});
+function imageExportSummary({included_count, missing_images}) {
+  return `${included_count} image files included · ${missing_images.length} missing. Missing images keep their references.`;
+}
+async function buildSaveFull(scope, withImages) {
+  if (!withImages) return buildTextSave(scope);
+  const out = structuredClone(buildSave(scope)), missing = [];
+  const refs = imageReferences(out);
+  const active = new Set(out.caches.flatMap(c => c.images || []));
+  const activeIds = new Set([...active].map(im => im.id));
+  out.media_archive = out.media_archive.filter(im => !activeIds.has(im.id));
+  const archivedById = new Map(out.media_archive.map(im => [im.id, im]));
+  for (const [id, group] of refs) {
+    const {im, code} = group[0];
+    const blob = await imgGet(id);
+    if (!blob) {
+      missing.push({id, code, url: group.find(ref => ref.im.url)?.im.url || '', reason: imageIssue(id, group)});
+      continue;
+    }
+    const data = await blobToDataURL(blob);
+    if (activeIds.has(id)) {
+      for (const {im} of group) if (active.has(im)) im.data = data;
+    } else {
+      let archived = archivedById.get(id);
+      if (!archived) { archived = {...im}; out.media_archive.push(archived); }
+      archived.data = data;
+    }
   }
-  const present=new Set(out.caches.flatMap(c=>(c.images||[]).map(im=>im.id)));
-  out.media_archive=(out.media_archive||[]).filter(im=>!present.has(im.id));
-  if(withImages)for(const im of out.media_archive){const blob=await imgGet(im.id);if(blob)im.data=await blobToDataURL(blob);else missing.push({id:im.id,reason:'Archived image not stored on this device'});}
-  out.portability={checked:new Date().toISOString(),images_included:!!withImages,missing_images:missing};
-  if(missing.length) toast(missing.length+' images are not stored offline. Their references are preserved in the export.');
+  out.portability = {checked: new Date().toISOString(), images_included: true, included_count: refs.size - missing.length, missing_images: missing};
+  if (missing.length) toast(imageExportSummary(out.portability));
   return out;
 }
 document.addEventListener('click',async e=>{
@@ -2998,7 +3116,10 @@ document.addEventListener('click',async e=>{
     if (!Array.isArray(c.path)||!c.path.length||c.path.some(k=>typeof k!=='string'||['__proto__','constructor','prototype'].includes(k))||!Object.hasOwn(DB.caches,c.code)){toast('Cannot resolve an invalid or missing cache conflict');return;} if(el.dataset.side==='incoming') { let target=PR(c.code); for(const key of c.path.slice(0,-1)) { if(!target[key] || typeof target[key]!=='object')target[key]={}; target=target[key]; } target[c.path.at(-1)]=structuredClone(c.incoming); }
     c.resolved=true; c.chosen=el.dataset.side; c.resolved_at=new Date().toISOString(); save(); render();
   }
-  if(['offline-all','image-audit'].includes(el.dataset.act)) { el.disabled=true; try{await auditImages(el.dataset.act==='offline-all');}finally{el.disabled=false;} }
+  if (['offline-all','image-audit'].includes(el.dataset.act)) {
+    try { await auditImages(el.dataset.act === 'offline-all'); }
+    catch (_) { toast('Could not finish checking images. Try again.'); }
+  }
 });
 
 /* Text saves and losslessly compressed image packs share the existing stable image IDs. */
@@ -3009,20 +3130,20 @@ function buildTextSave(scope) {
     if(typeof value.data==='string' && value.data.startsWith('data:image/'))delete value.data;
     Object.values(value).forEach(strip);
   }
-  strip(out); out.image_payloads={};
-  out.external_media={format:'geocache-field-images',version:1,image_ids:[...new Set(out.caches.flatMap(c=>(c.images||[]).map(im=>im.id)))]};
+  const imageIds = [...imageReferences(out).keys()];
+  strip(out); out.image_payloads={}; delete out.portability;
+  out.external_media={format:'geocache-field-images',version:1,image_ids:imageIds};
   return out;
 }
 async function buildImagePack(scope) {
-  const save=buildSave(scope), refs=new Map();
-  for(const c of save.caches)for(const im of c.images||[]) {
-    const existing=refs.get(im.id); if(existing)existing.cache_codes.push(c.code); else refs.set(im.id,{...im,cache_codes:[c.code]});
+  const images = [], missing = [];
+  for (const [id, group] of imageReferences(buildSave(scope))) {
+    const im = {...group[0].im};
+    im.cache_codes = [...new Set(group.flatMap(({im, code}) => code ? [code] : im.cache_codes || []))];
+    const blob = await imgGet(id);
+    if (blob) images.push({...im, data: await blobToDataURL(blob)});
+    else missing.push({...im, reason: imageIssue(id, group)});
   }
-  for(const versions of Object.values(save.recovery||{}))for(const version of versions||[])for(const im of version.record?.images||[])if(!refs.has(im.id))refs.set(im.id,{...im});
-  for(const im of save.media_archive||[])if(!refs.has(im.id))refs.set(im.id,{...im});
-  for(const id of Object.keys(save.image_payloads||{}))if(!refs.has(id))refs.set(id,{id});
-  const images=[],missing=[];
-  for(const im of refs.values()) { const blob=await imgGet(im.id); if(blob)images.push({...im,data:await blobToDataURL(blob)}); else missing.push(im); }
   return {format:'geocache-field-images',version:1,exported:new Date().toISOString(),images,missing};
 }
 async function importImagePack(pack) {
@@ -3073,9 +3194,14 @@ document.addEventListener('click',async e=>{
       UI.lastTextExport=Date.now();
     } else if(el.dataset.act==='export-media') {
       const pack=await buildImagePack(scope);await downloadPortable(pack,`geocache-images-${day}.json`,true);
-      if(status)status.textContent=`Image pack downloaded; ${pack.missing.length} image references have no local data. Copy this pack to another device once, then transfer text saves for progress updates.`;
+      if(status)status.textContent=`Image pack downloaded; ${pack.images.length} image files included · ${pack.missing.length} missing. Copy this pack to another device once, then transfer text saves for progress updates.`;
       UI.lastMediaExport=Date.now();save();return;
-    } else {await downloadPortable(await buildSaveFull(scope,true),`geocache-full-${day}.json`,true);UI.lastExport=Date.now();}
+    } else {
+      const out = await buildSaveFull(scope, true);
+      await downloadPortable(out, `geocache-full-${day}.json`, true);
+      if (status) status.textContent = imageExportSummary(out.portability);
+      UI.lastExport = Date.now(); save(); return;
+    }
     save();if(status)status.textContent='Downloaded. Keep an image pack or full backup as well as your text saves. Gzip compression preserves every image byte.';
   }catch(err){if(status)status.textContent='Download failed: '+err.message;}finally{el.disabled=false;}
 });
