@@ -72,8 +72,8 @@ def check_image_backups(page):
     })""", host + "blocked.png")
     page.get_by_role("button", name="Check offline images").click()
     expect(page.locator("#offline-status")).to_contain_text("1 saved on this device · 1 temporary · 5 missing")
-    page.get_by_role("button", name="Save images offline").click()
-    expect(page.locator("#offline-status")).to_contain_text("5 saved on this device · 0 temporary · 2 missing")
+    page.get_by_role("button", name="Try downloading linked images").click()
+    expect(page.locator("#offline-status")).to_contain_text("4 newly saved · 5 saved on this device · 0 temporary · 2 missing")
     initial = page.evaluate("buildSaveFull('all', true)")
     assert initial["portability"]["included_count"] == 5
     assert {im["id"] for im in initial["portability"]["missing_images"]} == {"blocked", "other-image"}
@@ -95,6 +95,23 @@ def check_image_backups(page):
         return pack.images.some(im => im.id === 'archive-download') &&
             pack.images.some(im => im.id === 'temporary-image') && pack.missing.length === 1;
     }""")
+    # Import several images in one operation with no network access to their hosts.
+    encoded = "data:image/png;base64," + base64.b64encode(png).decode()
+    pack = {
+        "format": "geocache-field-images", "version": 1,
+        "images": [{"id": id, "data": encoded} for id in ["other-image", "extra-image"]],
+    }
+    before = page.evaluate("JSON.stringify([DB.caches, DB.prog, DB.trips])")
+    pack_file = {"name": "images.json.gz", "mimeType": "application/gzip",
+                 "buffer": gzip.compress(json.dumps(pack).encode())}
+    with page.expect_file_chooser() as chooser:
+        page.get_by_role("button", name="Import image pack").click()
+    chooser.value.set_files(pack_file)
+    expect(page.locator("#offline-import-status")).to_contain_text("2 stored")
+    expect(page.locator("#offline-status")).to_contain_text("8 saved on this device · 0 temporary · 0 missing")
+    assert page.evaluate("JSON.stringify([DB.caches, DB.prog, DB.trips])") == before
+    page.locator("#offline-pack").set_input_files(pack_file)
+    expect(page.locator("#offline-import-status")).to_contain_text("2 already available")
     # Confirm the bytes survive a reload and a full import into fresh browser storage.
     page.reload()
     assert page.evaluate("async () => Boolean(await imgGetStored('blocked'))")
