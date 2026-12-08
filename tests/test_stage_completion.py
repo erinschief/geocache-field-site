@@ -13,6 +13,8 @@ def run(browser, origin, width):
     context = browser.new_context(viewport={'width': width, 'height': 844}, reduced_motion='reduce')
     context.route('**/*', lambda r: r.continue_() if r.request.url.startswith(origin) else r.abort())
     page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
     data = fixture()
     data['ui'].update(tab='field', fieldCache='GCTWO')
     data['caches']['GCTWO']['stages'] = [dict(
@@ -69,6 +71,7 @@ def run(browser, origin, width):
     page.reload()
     expect(page.locator('#metro-station-0')).not_to_have_attribute('open', '')
     expect(page.locator('#metro-station-1')).to_have_attribute('open', '')
+    assert not errors, errors
     context.close()
     print(f'{width}px: completion guard, sequential advance, header offset, reopen and saved disclosures passed')
 

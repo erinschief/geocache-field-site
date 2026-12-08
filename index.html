@@ -404,6 +404,11 @@ const safeImportId = (value, label, pattern = /^[A-Za-z0-9_.:-]+$/) => {
   if (!pattern.test(id) || ['__proto__','constructor','prototype'].includes(id.toLowerCase())) throw Error('Invalid '+label+' identifier: '+id);
   return id;
 };
+const safeJSONParse = text => JSON.parse(text, (key, value) => {
+  if (['__proto__', 'constructor', 'prototype'].includes(key)) throw Error('Unsafe object property: ' + key);
+  return value;
+});
+const validNum = v => v != null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
 const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+[^\s<.,;:)!?])/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
 const TYPES = {Traditional: '🟢', Multi: '🟠', Puzzle: '🧩', EarthCache: '🌍', 'Letterbox Hybrid': '📮', Wherigo: '🧭', Event: '📅', 'Mega-Event': '🎪', Virtual: '🌐', Webcam: '📷', 'Adventure Lab': '📍', Other: '❓'};
 const emo = t => TYPES[t] || '❓';
@@ -447,7 +452,7 @@ if (!UI.planScope) UI.planScope = {k: 'all'};
 if (!['all', 'trip', 'inprog', 'unstarted', 'logged'].includes((UI.scope || {}).k)) UI.scope = {k: 'unstarted'};
 if (!UI.mapProvider) UI.mapProvider = UI.mapBg === false ? 'off' : 'simple';   // old 'solo' / 'all' / 'parked' scopes
 if (UI.mapProvider === 'usgs') UI.mapProvider = 'simple';                     // migrate the old busy default
-const C = code => DB.caches[code];
+const C = code => (code != null && Object.hasOwn(DB.caches, code)) ? DB.caches[code] : undefined;
 const prog = code => DB.prog[code] || {};
 function PR(code) { const p = DB.prog[code] || (DB.prog[code] = {sent: false, logged: false, parked: false, notes: '', solved: ''}); p.ans = p.ans || {}; p.st = p.st || {}; return p; }
 const EDIT = {};                       // transient: which question rows are in edit mode
@@ -586,7 +591,7 @@ function dmText(lat, lon) {
   const f = (v, p, n) => { const minutes = Math.round(Math.abs(v) * 60000), d = Math.floor(minutes / 60000); return `${v >= 0 ? p : n} ${d}° ${((minutes % 60000) / 1000).toFixed(3)}`; };
   return f(lat, 'N', 'S') + ' ' + f(lon, 'E', 'W');
 }
-const DECL_VAL = () => (isFinite(+UI.decl) ? +UI.decl : -10.1);
+const DECL = () => (validNum(UI.decl) ? Number(UI.decl) : -10.1);
 const mapsLink = (la, lo) => `https://www.google.com/maps?q=${la.toFixed(6)},${lo.toFixed(6)}`;
 
 /* ---------- normalising records from any source (app saves, Playwright scraper, Shortcut) ---------- */
@@ -639,7 +644,8 @@ function normImages(arr) {
   return arr.filter(x=>!checkerBadgeImage(typeof x==='string'?{url:x}:x)).map((x, i) => {
     if (typeof x === 'string') x = /^data:/.test(x) ? {data: x} : {url: x};
     if (!x || typeof x !== 'object') return null;
-    const im = Object.assign({}, x, {id: String(x.id || ''), name: String(x.name || (x.url ? 'Listing image ' + (i + 1) : 'image ' + (i + 1))), caption: String(x.caption || ''), kind: String(x.kind || ''), qid: String(x.qid || ''), w: +x.w || 0, h: +x.h || 0}); delete im.data;
+    const rawId = x.id != null && String(x.id) !== '' ? safeImportId(x.id, 'image') : '';
+    const im = Object.assign({}, x, {id: rawId, name: String(x.name || (x.url ? 'Listing image ' + (i + 1) : 'image ' + (i + 1))), caption: String(x.caption || ''), kind: String(x.kind || ''), qid: String(x.qid || ''), w: +x.w || 0, h: +x.h || 0}); delete im.data;
     if (x.bytes) im.bytes = +x.bytes;
     if (x.url) im.url = String(x.url);
     if (typeof x.data === 'string' && /^data:image\//.test(x.data)) { im.id = im.id || 'i' + uid(); IMG_SINK.push({id: im.id, data: x.data}); EMBEDDED_PENDING.set(im.id, x.data); }
@@ -736,8 +742,17 @@ function mergeWaypoints(previous, incoming) {
 function mergeRecord(old, inc) {
   const out = Object.assign({}, old);
   if (old.extra || inc.extra) out.extra = Object.assign({}, old.extra, inc.extra);
-  if ((old.images || []).length || (inc.images || []).length) { const m = new Map(); (old.images || []).concat(inc.images || []).forEach(im => m.set(im.id, Object.assign({}, m.get(im.id), im))); out.images = [...m.values()]; }
-  Object.keys(inc).forEach(k => { const v = inc[k]; if (k === 'imported' || k === 'extra' || k === 'images' || v == null || v === '' || (Array.isArray(v) && !v.length)) return; if (k === 'photo' && (v.status === 'none' || v.status === 'unknown') && !(v.evidence || []).length) return; if (k === 'waypoints' && Array.isArray(v) && Array.isArray(old[k])) { out[k]=mergeWaypoints(old[k],v); return; } if (Array.isArray(v) && Array.isArray(old[k]) && ['questions','stages','links','policy','checker'].includes(k)) { const id = x => x?.id || x?.url || JSON.stringify(x); const m = new Map(old[k].map(x => [id(x), x])); v.forEach(x => m.set(id(x), typeof x === 'object' && x ? Object.assign({}, m.get(id(x)), x) : x)); out[k] = [...m.values()]; } else out[k] = v; });
+  const mergeItem = (prev, next) => {
+    if (!prev || typeof prev !== 'object' || !next || typeof next !== 'object') return next;
+    const merged = {...prev};
+    for (const [ik, iv] of Object.entries(next)) {
+      if (iv == null || iv === '' || (Array.isArray(iv) && !iv.length)) continue;
+      merged[ik] = iv;
+    }
+    return merged;
+  };
+  if ((old.images || []).length || (inc.images || []).length) { const m = new Map(); (old.images || []).concat(inc.images || []).forEach(im => m.set(im.id, mergeItem(m.get(im.id), im))); out.images = [...m.values()]; }
+  Object.keys(inc).forEach(k => { const v = inc[k]; if (k === 'imported' || k === 'extra' || k === 'images' || v == null || v === '' || (Array.isArray(v) && !v.length)) return; if (k === 'photo' && (v.status === 'none' || v.status === 'unknown') && !(v.evidence || []).length) return; if (k === 'waypoints' && Array.isArray(v) && Array.isArray(old[k])) { out[k]=mergeWaypoints(old[k],v); return; } if (Array.isArray(v) && Array.isArray(old[k]) && ['questions','stages','links','policy','checker'].includes(k)) { const id = x => x?.id || x?.url || JSON.stringify(x); const m = new Map(old[k].map(x => [id(x), x])); v.forEach(x => m.set(id(x), typeof x === 'object' && x ? mergeItem(m.get(id(x)), x) : x)); out[k] = [...m.values()]; } else out[k] = v; });
   return out;
 }
 function remapAnswers(code, oldQs, newQs) {
@@ -752,10 +767,7 @@ function remapAnswers(code, oldQs, newQs) {
 /* ---------- import / export ---------- */
 const UNDO_KEY = KEY + ':undo';
 async function importSave(text, o) {
-  let d; try { d = JSON.parse(text, (key,value)=>{
-    if(['__proto__','constructor','prototype'].includes(key))throw Error('Unsafe object property: '+key);
-    return value;
-  }); } catch (e) { return {ok: false, msg: 'Invalid save JSON — ' + e.message}; }
+  let d; try { d = safeJSONParse(text); } catch (e) { return {ok: false, msg: 'Invalid save JSON — ' + e.message}; }
   if(Array.isArray(d?.conflicts) && d.conflicts.some(c=>!Array.isArray(c.path)||!c.path.length||c.path.some(k=>typeof k!=='string'||['__proto__','constructor','prototype'].includes(k))))return {ok:false,msg:'Invalid recovery conflict path; nothing changed.'};
   if (d?.format === 'geocache-field-images') return importImagePack(d);
   if (d?.format && d.format !== 'geocache-field-save') return {ok: false, msg: 'This is a different save format; nothing changed.'};
@@ -769,20 +781,24 @@ async function importSave(text, o) {
   const snap = JSON.stringify(DB); IMG_SINK = [];
   const existingCodes = new Set(Object.keys(DB.caches));
   try { localStorage.setItem(UNDO_KEY, snap); } catch (e) {}
-  const added = [], updated = [], touched = []; let skipped = 0, landing = null;
+  const added = [], updated = [], touched = [], upgradedFrom = new Map(); let skipped = 0, landing = null;
   try {
     if (o.mode === 'replace') { const ui = DB.ui; DB = freshDB(); DB.ui = ui; }
     preserveEnvelope(d, o.mode);
     recs.forEach(([r, k]) => {
-      const n = normalizeRecord(r, k); if (n) {upgradeStageLayout(n);applyRawLayout(n);} if (!n) { skipped++; return; }
-      const old = DB.caches[n.code];
+      const n = normalizeRecord(r, k); if (!n) { skipped++; return; }
+      const preUpgradeStages = structuredClone(n.stages || []);
+      const layoutUpgraded = upgradeStageLayout(n);
+      applyRawLayout(n);
+      if (layoutUpgraded) upgradedFrom.set(n.code, preUpgradeStages);
+      const old = C(n.code);
       if (!(old && (old.stages || []).length)) autoStages(n);
       if (old) { archiveCache(old, n); const m = mergeRecord(old, n); remapStageInputs(n.code,old.stages,m.stages); if (n.questions.length) remapAnswers(n.code, old.questions || [], m.questions); DB.caches[n.code] = m; updated.push(n.code); }
       else { n.name = n.name || n.code; n.type = n.type || 'Other'; n.url = n.url || (/^GC[0-9A-Z]+$/.test(n.code) ? 'https://coord.info/' + n.code : ''); DB.caches[n.code] = n; added.push(n.code); }
       touched.push(n.code);
     });
     const fileTrips = Array.isArray(d && d.trips) ? d.trips : [];
-    if (d && d.settings) { const mp = d.settings.mapProvider === 'usgs' ? 'simple' : d.settings.mapProvider; if (['simple', 'usgsdetail', 'usgsimg', 'carto', 'off'].includes(mp)) UI.mapProvider = mp; if (d.settings.north === 'true' || d.settings.north === 'magnetic') UI.north = d.settings.north; if (isFinite(+d.settings.decl)) UI.decl = +d.settings.decl; const ck = d.settings.apiKeys && d.settings.apiKeys.carto != null ? d.settings.apiKeys.carto : d.settings.cartoKey; if (typeof ck === 'string' && ck.trim()) UI.cartoKey = ck.trim(); }
+    if (d && d.settings) { const mp = d.settings.mapProvider === 'usgs' ? 'simple' : d.settings.mapProvider; if (['simple', 'usgsdetail', 'usgsimg', 'carto', 'off'].includes(mp)) UI.mapProvider = mp; if (d.settings.north === 'true' || d.settings.north === 'magnetic') UI.north = d.settings.north; if (validNum(d.settings.decl)) UI.decl = Number(d.settings.decl); const ck = d.settings.apiKeys && d.settings.apiKeys.carto != null ? d.settings.apiKeys.carto : d.settings.cartoKey; if (typeof ck === 'string' && ck.trim()) UI.cartoKey = ck.trim(); }
     if (o.dest === 'file') fileTrips.forEach(ft => {
       if (ft.id) safeImportId(ft.id, 'list');
       const codes = [...new Set((ft.codes || []).map(String).filter(c => Object.hasOwn(DB.caches,c)))];
@@ -797,15 +813,22 @@ async function importSave(text, o) {
       touched.forEach(c => { if (!t.codes.includes(c)) t.codes.push(c); });
       landing = t;
     }
-    if(d?.prog)for(const [code,state]of Object.entries(d.prog)){
-      const source=recs.find(([record,key])=>String(record.code||key).toUpperCase()===code)?.[0];
+    if(d?.prog && typeof d.prog === 'object')for(const [code,state]of Object.entries(d.prog)){
+      if(!Object.hasOwn(DB.caches, code) || !state || typeof state !== 'object' || upgradedFrom.has(code))continue;
+      const source=recs.find(([record,key])=>record && typeof record==='object' && String(record.code||record.gc||record.gc_code||key||'').trim().toUpperCase()===code)?.[0];
       if(source && !source.raw_input_version)for(const stage of source.stages||[])for(const [j,def]of (stage.inputs||[]).entries()){
         const upgraded=C(code)?.stages?.find(s=>s.id===stage.id)?.inputs?.find(f=>f.L===def.L);
         const value=state.st?.[stage.id]?.in?.[j];
         if(upgraded?.transform && !def.transform && value!=null && typeof value!=='object')state.st[stage.id].in[j]={legacy:value};
       }
     }
-    if (d && d.prog && typeof d.prog === 'object') Object.entries(d.prog).forEach(([c, p]) => { if (DB.caches[c]) { if (o.mode === 'replace' || !existingCodes.has(c)) DB.prog[c] = structuredClone(p); else mergeProg(c, p); } });
+    if (d && d.prog && typeof d.prog === 'object') Object.entries(d.prog).forEach(([c, p]) => {
+      if (!Object.hasOwn(DB.caches, c)) return;
+      if (o.mode === 'replace' || !existingCodes.has(c)) {
+        DB.prog[c] = structuredClone(p);
+        if (upgradedFrom.has(c)) remapStageInputs(c, upgradedFrom.get(c), DB.caches[c].stages);
+      } else mergeProg(c, p);
+    });
     touched.forEach(recognizeFinal);
   } catch (e) { restoreDB(snap); IMG_SINK = []; return {ok: false, msg: 'Import failed, nothing changed — ' + e.message}; }
   if (landing || touched.length) UI.fieldCache = null;
@@ -832,7 +855,7 @@ const MODEL_PROCESSING_GUIDE = {
 };
 function buildSave(scope) {
   let codes = Object.keys(DB.caches), trips = DB.trips;
-  if (scope.startsWith('trip:')) { const t = DB.trips.find(x => x.id === scope.slice(5)); trips = t ? [t] : []; codes = t ? t.codes.filter(c => DB.caches[c]) : []; }
+  if (scope.startsWith('trip:')) { const t = DB.trips.find(x => x.id === scope.slice(5)); trips = t ? [t] : []; codes = t ? t.codes.filter(c => C(c)) : []; }
   else if (scope === 'unlisted') { codes = codes.filter(c => !DB.trips.some(t => t.codes.includes(c))); trips = []; }
   const selected = new Set(codes), all = scope==='all';
   const p = {}; codes.forEach(c => { if (DB.prog[c]) p[c] = DB.prog[c]; });
@@ -845,7 +868,7 @@ function buildSave(scope) {
   return {...(all?DB.envelope||{}:{}), media_archive: media, recovery, conflicts: all?DB.conflicts||[]:(DB.conflicts||[]).filter(c=>selected.has(c.code)), image_payloads: payloads, format: 'geocache-field-save', version: 2, exported: new Date().toISOString(),
     schema: {questions: ['id', 'n', 'title', 'prompt', 'location', 'context', 'instructions', 'type', 'options', 'answerFields'], questionTypes: ['text', 'textarea', 'number', 'choice', 'confirmation', 'image'], stages: ['id', 'title', 'note', 'desc', 'inputs', 'choices', 'N', 'S', 'W', 'E', 'coords', 'offset', 'checks', 'manual_coords', 'owner_answers', 'finalDetails', 'checker'], stageInputs: ['id','l','L','kind','num','ph','transform'], waypoints: ['id','prefix','name','type','code','coords','lat','lon','note','stage'], progress: ['ans','notes','st','solved','use_saved_final'], stageProgress: ['in','done','base','original','solved'], cacheExtras: ['personal_note', 'links', 'images', 'hint', 'checker']},
     model_processing_guide: MODEL_PROCESSING_GUIDE,
-    settings: {north: UI.north || 'true', decl: DECL_VAL(), mapProvider: UI.mapProvider || 'simple', apiKeys: {carto: UI.cartoKey || ''}},
+    settings: {north: UI.north || 'true', decl: DECL(), mapProvider: UI.mapProvider || 'simple', apiKeys: {carto: UI.cartoKey || ''}},
     caches: codes.map(c => DB.caches[c]), trips: trips.map(t => ({id: t.id, name: t.name, emoji: t.emoji || '', codes: t.codes.filter(c => codes.includes(c))})), prog: p};
 }
 function downloadJSON(text, name) {
@@ -886,10 +909,16 @@ function refreshSavedFinal(code){
  const button=document.querySelector(`[data-act="jump-final-details"][data-code="${code}"]`);
  if(button){button.disabled=!finalSectionReady(code);button.closest('.final-shortcut').hidden=!parseLoc(prog(code).solved);}
 }
+function hasStageInputValue(v) {
+  if (v == null) return false;
+  if (typeof v === 'object') return Object.values(v).some(x => x != null && String(x).trim() !== '');
+  return String(v).trim() !== '';
+}
 function started(code) {
   const p = prog(code);
-  return !!(p.sent || (p.notes || '').trim() || (p.solved || '').trim() || Object.values(p.ans || {}).some(v => typeof v === 'object' ? Object.values(v).some(x => String(x || '').trim()) : String(v || '').trim()) ||
-    Object.values(p.st || {}).some(s => s.done || Object.values(s.in || {}).some(v => v)));
+  return !!(p.sent || (p.notes || '').trim() || (p.solved || '').trim() ||
+    Object.values(p.ans || {}).some(v => v && typeof v === 'object' ? Object.values(v).some(x => x != null && String(x).trim()) : v != null && String(v).trim()) ||
+    Object.values(p.st || {}).some(s => s.done || Object.values(s.in || {}).some(hasStageInputValue)));
 }
 function statusLine(code) {
   const c = C(code), p = prog(code), bits = [];
@@ -931,10 +960,10 @@ function requestNearbyLocation(high=false) {
   NEARBY.high=high; NEARBY.error='';
   NEARBY.watch=navigator.geolocation.watchPosition(p=>{
     const first=!NEARBY.pos; NEARBY.pos=p.coords; NEARBY.error=''; NAV.pos=p.coords;NAV.err='';
-    NAV.course=p.coords.heading!=null && (p.coords.speed||0)>0.7 ? p.coords.heading : null;
+    NAV.course=Number.isFinite(p.coords.heading) && (p.coords.speed||0)>0.7 ? p.coords.heading : null;
     schedPaint();
     const busy=document.activeElement?.matches('input,textarea,select,[contenteditable="true"]') || document.querySelector('#map.panning') || !document.getElementById('modal').hidden;
-    if(first && !busy && (UI.tab==='plan' ? !planTrip() : UI.scope.k!=='trip') && ['field','plan'].includes(UI.tab))render(); else refreshNearbyLabels();
+    if(first && !busy && (UI.tab==='plan' ? !planTrip() : UI.scope.k!=='trip' && !UI.fieldCache) && ['field','plan'].includes(UI.tab))render(); else refreshNearbyLabels();
   },e=>{
     NEARBY.error=e.code===1?'Location denied. Allow location in browser settings; caches are shown by name.':NEARBY.pos?'Location update unavailable; showing the last known distances.':'Location unavailable; caches are shown by name. Use the refresh icon to retry.';
     NAV.err=NEARBY.error;refreshNearbyLabels();schedPaint();
@@ -1213,17 +1242,22 @@ function remapStageInputs(code, oldStages, newStages) {
     const value=snapshot[stage.id]?.in?.[j];if(value!==undefined)candidates.push({sid:stage.id,def,j,value});
   });
   const same=(a,b)=>(a.id && b.id && a.id===b.id) || (a.L && a.L===b.L) || (!a.L && !b.L && a.l===b.l);
-  for(const stage of newStages||[]) (stage.inputs||[]).forEach((def,j)=>{
-    const sameStage=candidates.filter(x=>x.sid===stage.id && same(def,x.def));
-    const across=candidates.filter(x=>same(def,x.def));
-    const source=sameStage.length===1?sameStage[0]:across.length===1?across[0]:null;
-    const target=p.st[stage.id] || (p.st[stage.id]={in:{},done:false});target.in=target.in||{};
-    const originalDef=(oldStages||[]).find(s=>s.id===stage.id)?.inputs?.[j];
-    const preserveValue=(value,prior)=>def.transform && !prior.transform && value!=null && typeof value!=='object'?{legacy:value}:value;
-    if(originalDef && same(def,originalDef)){target.in[j]=preserveValue(target.in[j],originalDef);return;} // Includes intentional blank values.
-    if(source)target.in[j]=preserveValue(source.value,source.def);
-    else if(originalDef)delete target.in[j]; // Prior value remains in input_history.
-  });
+  for(const stage of newStages||[]) {
+    const inputs = stage.inputs || [];
+    inputs.forEach((def,j)=>{
+      const sameStage=candidates.filter(x=>x.sid===stage.id && same(def,x.def));
+      const across=candidates.filter(x=>same(def,x.def));
+      const source=sameStage.length===1?sameStage[0]:across.length===1?across[0]:null;
+      const target=p.st[stage.id] || (p.st[stage.id]={in:{},done:false});target.in=target.in||{};
+      const originalDef=(oldStages||[]).find(s=>s.id===stage.id)?.inputs?.[j];
+      const preserveValue=(value,prior)=>def.transform && !prior.transform && value!=null && typeof value!=='object'?{legacy:value}:value;
+      if(originalDef && same(def,originalDef)){if(target.in[j]!==undefined)target.in[j]=preserveValue(target.in[j],originalDef);return;} // Includes intentional blank values.
+      if(source)target.in[j]=preserveValue(source.value,source.def);
+      else if(originalDef)delete target.in[j]; // Prior value remains in input_history.
+    });
+    const savedIn = p.st[stage.id]?.in;
+    if (savedIn) for (const key of Object.keys(savedIn)) if (/^\d+$/.test(key) && +key >= inputs.length) delete savedIn[key];
+  }
 }
 function upgradeStageLayout(c) {
   if(c.code!=='GC6Z05A' || c.stage_layout_version>=2 || c.stages?.length!==3)return false;
@@ -1285,8 +1319,7 @@ function textToStages(text, prev) {
     });
     const parsed={...stage,inputs,choices,desc:old.desc||''};
     if(stage.note===String(old.note||'').replace(/\n/g,' '))parsed.note=old.note;
-    if(!stage.finalDetails)parsed.finalDetails=old.finalDetails||'';
-    if(!stage.checker.length)parsed.checker=old.checker||[];
+    if(stage.finalDetails && stage.finalDetails===String(old.finalDetails||'').replace(/\n/g,' '))parsed.finalDetails=old.finalDetails;
     Object.assign(stage,{...old,...parsed});
   });
   return out;
@@ -1401,13 +1434,12 @@ function mdMarkup(src) {
 /* ================= Compass popup (opened from a stage / solved coordinates) ================= */
 const NAV = {hAt: 0, timer: 0, pos: null, heading: null, course: null, watch: null, wake: null, err: '', oErr: '', oOn: false, relDisp: null, ringDisp: null, raf: 0, target: null};
 const CARD = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
-const DECL = () => (isFinite(+UI.decl) ? +UI.decl : -10.1);     // magnetic declination, degrees east positive
 function schedPaint() { if (NAV.raf) return; NAV.raf = 1; requestAnimationFrame(() => { NAV.raf = 0; paintNav(); }); }
 function onOrient(e) {
   let h = null;
   if (typeof e.webkitCompassHeading === 'number' && e.webkitCompassHeading >= 0) h = e.webkitCompassHeading;   // iOS
   else if ((e.type === 'deviceorientationabsolute' || e.absolute === true) && e.alpha != null) {                // Android / Chromium
-    const ang = (window.screen && screen.orientation && screen.orientation.angle) || window.orientation || 0;
+    const ang = window.screen?.orientation?.angle ?? window.orientation ?? 0;
     h = (360 - e.alpha + ang + 360) % 360;
   }
   if (h == null) return;
@@ -1427,7 +1459,7 @@ function startOrient(gesture) {
   } else hook();
 }
 function startGeo() { requestNearbyLocation(true); }
-function startWake() { try { if (navigator.wakeLock && !NAV.wake) navigator.wakeLock.request('screen').then(l => { if (!NAV.target || document.visibilityState === 'hidden') { l.release().catch(() => {}); return; } if (NAV.wake) { l.release().catch(() => {}); return; } NAV.wake = l; l.addEventListener('release', () => { NAV.wake = null; }); }).catch(() => {}); } catch (e) {} }
+function startWake() { try { if (navigator.wakeLock && !NAV.wake) navigator.wakeLock.request('screen').then(l => { if (!NAV.target || document.visibilityState === 'hidden') { l.release().catch(() => {}); return; } if (NAV.wake) { l.release().catch(() => {}); return; } NAV.wake = l; l.addEventListener('release', () => { if (NAV.wake === l) NAV.wake = null; }); }).catch(() => {}); } catch (e) {} }
 function startNav(gesture) { startGeo(); startOrient(gesture); startWake(); }
 function stopNav() {
   clearInterval(NAV.timer); NAV.timer = 0;
@@ -1502,7 +1534,6 @@ function openCompass(lat, lon, name) {
   clearInterval(NAV.timer); NAV.timer = setInterval(schedPaint, 1500);
   startNav(true); paintNav();
 }
-function closeCompass() { dismissSheet(); }
 function paintNav() {
   const T = NAV.target, dEl = document.getElementById('ndist');
   if (!T || !dEl) return;
@@ -1721,14 +1752,6 @@ async function attachImages(code, files, meta) {
   else {if(n&&meta?.qid)PR(code).ans[meta.qid]='Photo will be attached to log!';save();rerenderCard(code);}
   if(n)toast(n+' image'+(n>1?'s':'')+' added');
 }
-async function rotateImage(code, i) {
-  const im = C(code).images[i], b = await imgGet(im.id); if (!b) return;
-  const bmp = await loadBitmap(b), cv = document.createElement('canvas'); cv.width = bmp.height; cv.height = bmp.width;
-  const g = cv.getContext('2d'); g.translate(cv.width, 0); g.rotate(Math.PI / 2); try { g.drawImage(bmp, 0, 0); } finally { bmp.close?.(); }
-  const nb = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.9)); if (!nb) throw Error('Image conversion failed'); await imgPut(im.id, nb);
-  if (IMG.urls[im.id]) { URL.revokeObjectURL(IMG.urls[im.id]); delete IMG.urls[im.id]; }
-  delete im.url; [im.w, im.h] = [cv.width, cv.height]; save();
-}
 async function hydrateThumbnail(el) {
   const code=el.closest('[data-code]')?.dataset.code, im=code&&C(code)&&(C(code).images||[]).find(x=>x.id===el.dataset.imgid);
   if(!im)return;
@@ -1748,12 +1771,17 @@ function hydrateImages(root) {
 const VW = {code: null, i: 0, s: 1, s0: 1, tx: 0, ty: 0, nw: 0, nh: 0, arm: false};
 async function openViewer(code, i) {
   const c = C(code), im = (c.images || [])[i]; if (!im) return;
+  const m = $('#modal');
+  if (!m.contains(document.activeElement)) MODAL_RETURN = document.activeElement;
   Object.assign(VW, {code, i, arm: false, s: 1, s0: 1, tx: 0, ty: 0, nw: 0, nh: 0});
-  openModal(`<div class="vw"><div class="vwbar"><b>${esc(c.name)}</b><span>${i + 1}/${c.images.length}</span><button class="btn sm" data-act="vclose">Close</button></div>
+  openModal(`<div class="vw" role="dialog" aria-modal="true" aria-label="Image viewer" tabindex="-1"><div class="vwbar"><b>${esc(c.name)}</b><span>${i + 1}/${c.images.length}</span><button class="btn sm" data-act="vclose">Close</button></div>
     <div class="vwstage" id="vwstage"><img id="vwimg" alt="${esc(im.caption || im.name)}" draggable="false"></div>
     <div class="vwtools"><button data-act="vfit" aria-label="Fit image" title="Fit image"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button><button class="danger" data-act="vdel" aria-label="Delete image" title="Delete image"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button></div>
     </div>`, true);
-  $('#modal').classList.add('vwm');
+  m.classList.add('vwm');
+  MODAL_ABORT = new AbortController();
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); closeViewer(); } }, {signal: MODAL_ABORT.signal});
+  m.querySelector('.vw')?.focus({preventScroll: true});
   bindViewer();
   const img = document.getElementById('vwimg'), url = await imgURL(im);
   if (!img.isConnected || VW.code !== code || VW.i !== i) return;
@@ -1797,7 +1825,7 @@ function bindViewer() {
       press = lastTap = null;
       return;
     }
-    press = {id: e.pointerId, x, y, ty: VW.ty, canDismiss: e.pointerType === 'touch' && VW.s <= VW.s0};
+    press = {id: e.pointerId, x, y, ty: VW.ty, canDismiss: e.pointerType === 'touch' && VW.s <= VW.s0 * 1.02};
   });
   st.addEventListener('pointermove', e => {
     const previous = points.get(e.pointerId);
@@ -1861,13 +1889,23 @@ function bindViewer() {
 }
 
 /* ================= helpers: modal, copy, confetti ================= */
-let SHEET_ABORT=null,SHEET_CLOSING=false,SHEET_RETURN=null;
+let SHEET_ABORT=null,SHEET_CLOSING=false,SHEET_RETURN=null,MODAL_ABORT=null,MODAL_RETURN=null;
 const sheetCloseIcon='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 function openModal(html, full) {
- const m=$('#modal');m.className='modal'+(full?' full':'');m.innerHTML=full?html:`<div class="mbox">${html}</div>`;m.hidden=false;document.body.classList.add('noscroll');
+ MODAL_ABORT?.abort();MODAL_ABORT=null;
+ const m=$('#modal');
+ if(!full && !m.contains(document.activeElement))MODAL_RETURN=document.activeElement;
+ m.className='modal'+(full?' full':'');m.innerHTML=full?html:`<div class="mbox" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;m.hidden=false;document.body.classList.add('noscroll');
+ if(!full){
+  MODAL_ABORT=new AbortController();const signal=MODAL_ABORT.signal;
+  m.addEventListener('click',e=>{if(e.target===m)closeModal();},{signal});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();closeModal();}},{signal});
+  m.querySelector('.mbox')?.focus({preventScroll:true});
+ }
 }
 function openBottomSheet(title,subtitle,body,kind){
- SHEET_ABORT?.abort();SHEET_ABORT=new AbortController();SHEET_CLOSING=false;SHEET_RETURN=document.activeElement;
+ SHEET_ABORT?.abort();SHEET_ABORT=new AbortController();SHEET_CLOSING=false;
+ if(!$('#modal').contains(document.activeElement))SHEET_RETURN=document.activeElement;
  openModal(`<section class="bottom-sheet sheet-${kind}" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="sheet-titlebar" data-sheet-drag><div class="sheet-grabber" aria-hidden="true"></div><div class="sheet-title-row"><div><h2 id="sheet-title">${esc(title)}</h2><small>${esc(subtitle)}</small></div><button class="sheet-x" data-act="sheet-close" aria-label="Dismiss ${esc(kind==='metro'?'Metro map':'compass')}" title="Dismiss">${sheetCloseIcon}</button></div></div><div class="sheet-body">${body}</div></section>`,true);
  const m=$('#modal'),panel=m.querySelector('.bottom-sheet'),bar=panel.querySelector('[data-sheet-drag]');m.className='modal bottom-sheet-modal';
  const signal=SHEET_ABORT.signal;let drag=null;
@@ -1884,8 +1922,11 @@ function closeModal() {
  const m=$('#modal'),metro=!!m.querySelector('.metro-sheet'),sheet=!!m.querySelector('.bottom-sheet');
  if(m.querySelector('.sheet-compass')){stopNav();NAV.target=null;}
  if(metro){METRO_VIEW?.destroy();METRO_VIEW=null;}
- SHEET_ABORT?.abort();SHEET_ABORT=null;SHEET_CLOSING=false;m.hidden=true;m.innerHTML='';document.body.classList.remove('noscroll');
- if(metro&&C(METRO_CODE))rerenderCard(METRO_CODE);if(sheet&&SHEET_RETURN?.isConnected)SHEET_RETURN.focus({preventScroll:true});SHEET_RETURN=null;
+ SHEET_ABORT?.abort();SHEET_ABORT=null;MODAL_ABORT?.abort();MODAL_ABORT=null;SHEET_CLOSING=false;m.hidden=true;m.innerHTML='';document.body.classList.remove('noscroll');
+ if(metro&&C(METRO_CODE))rerenderCard(METRO_CODE);
+ const ret=sheet?SHEET_RETURN:MODAL_RETURN;
+ if(ret?.isConnected)ret.focus({preventScroll:true});
+ SHEET_RETURN=null;MODAL_RETURN=null;
 }
 async function copyText(t){const ok=await copyTextQuiet(t);toast(ok?'Copied to clipboard':'Copy failed — select and copy the preview');return ok;}
 async function copyTextQuiet(t) {
@@ -1986,6 +2027,7 @@ function mapSVG() {
   });
   return s + '</svg>';
 }
+let MAP_MOVE_TIMER = null, MAP_WHEEL_TIMER = null, MAP_TILE_TIMER = null;
 function bindMapGestures() {
   const svg = document.getElementById('map'); if (!svg) return;
   const points = new Map(); let baseline = null, changed = false;
@@ -1994,22 +2036,28 @@ function bindMapGestures() {
   const middle = ps => ({x: ps.reduce((a,p) => a+p.x,0)/ps.length, y: ps.reduce((a,p) => a+p.y,0)/ps.length});
   function rebase() {
     if (!points.size) { baseline = null; return; }
+    const ctm = svg.getScreenCTM(); if (!ctm) { baseline = null; return; }
     const ps = [...points.values()].slice(0,2);
-    baseline = {vb: view(), matrix: svg.getScreenCTM().inverse(), mid: middle(ps), distance: ps.length === 2 ? Math.hypot(ps[1].x-ps[0].x, ps[1].y-ps[0].y) : 0};
+    baseline = {vb: view(), matrix: ctm.inverse(), mid: middle(ps), distance: ps.length === 2 ? Math.hypot(ps[1].x-ps[0].x, ps[1].y-ps[0].y) : 0};
+  }
+  function updatePlanCamera() {
+    const v = view(), oldZ = +svg.dataset.z, autoZ = +svg.dataset.autoz;
+    const zoom = Math.max(3, Math.min(22, oldZ + Math.log2(+svg.dataset.basew / v[2])));
+    PLANZOOM = zoom - autoZ;
+    PLANPAN = {x: ((v[0]+v[2]/2)-(+svg.dataset.centerX))/v[2], y: ((v[1]+v[3]/2)-(+svg.dataset.centerY))/v[3]};
   }
   function commit() {
     if (!changed) return;
-    const v = view(), oldZ = +svg.dataset.z, autoZ = +svg.dataset.autoz;
-    const zoom = Math.max(3, Math.min(22, oldZ + Math.log2(+svg.dataset.basew / v[2])));
-    PLANZOOM = zoom-autoZ;
-    PLANPAN = {x: ((v[0]+v[2]/2)-(+svg.dataset.centerX))/v[2], y: ((v[1]+v[3]/2)-(+svg.dataset.centerY))/v[3]};
+    clearTimeout(MAP_WHEEL_TIMER);
+    updatePlanCamera();
     renderPlan();
     // Keep the release click from toggling a cache after a drag or pinch.
-    setTimeout(() => { MAPMOVED = false; }, 350);
+    clearTimeout(MAP_MOVE_TIMER);
+    MAP_MOVE_TIMER = setTimeout(() => { MAPMOVED = false; }, 350);
   }
   svg.addEventListener('pointerdown', e => {
     if (e.button !== 0 || points.size >= 2) return;
-    if (!points.size) { MAPMOVED = false; changed = false; }
+    if (!points.size) { clearTimeout(MAP_MOVE_TIMER); MAPMOVED = false; changed = false; }
     if (!e.target.closest('[data-act="mapmark"]')) MAPTAP = null;
     points.set(e.pointerId, {x:e.clientX, y:e.clientY});
     if (points.size === 2) { MAPTAP = null; MAPMOVED = true; changed = true; svg.classList.add('panning'); }
@@ -2037,14 +2085,17 @@ function bindMapGestures() {
   svg.addEventListener('lostpointercapture', e => { if (e.target === svg && !svg.hasPointerCapture(e.pointerId)) finish(e); });
   svg.addEventListener('wheel', e => {
     e.preventDefault(); MAPTAP = null; if (points.size) return;
-    const v = view(), anchor = world({x:e.clientX,y:e.clientY},svg.getScreenCTM().inverse());
+    const ctm = svg.getScreenCTM(); if (!ctm) return;
+    const v = view(), anchor = world({x:e.clientX,y:e.clientY}, ctm.inverse());
     const zoom = +svg.dataset.z + Math.log2(+svg.dataset.basew/v[2]);
     const next = Math.max(3,Math.min(22,zoom - e.deltaY*(e.ctrlKey ? 0.01 : 0.003)));
     const scale = 2 ** (zoom-next);
     svg.setAttribute('viewBox', `${anchor.x+(v[0]-anchor.x)*scale} ${anchor.y+(v[1]-anchor.y)*scale} ${v[2]*scale} ${v[3]*scale}`);
-    changed = true; commit();
+    updatePlanCamera();
+    clearTimeout(MAP_WHEEL_TIMER);
+    MAP_WHEEL_TIMER = setTimeout(() => { if (svg.isConnected && UI.tab === 'plan') renderPlan(); }, 120);
   }, {passive:false});
-  svg.addEventListener('dblclick', e => { e.preventDefault(); if(e.target.closest('[data-act="mapmark"]'))return; MAPTAP=null; PLANZOOM = 0; PLANPAN = {x:0,y:0}; renderPlan(); });
+  svg.addEventListener('dblclick', e => { e.preventDefault(); if(e.target.closest('[data-act="mapmark"]'))return; clearTimeout(MAP_WHEEL_TIMER); MAPTAP=null; PLANZOOM = 0; PLANPAN = {x:0,y:0}; renderPlan(); });
 }
 function routeMiles(codes) { const r = codes.map(cachePosition).filter(c => c && c.lat != null); let m = 0; for (let i = 1; i < r.length; i++) m += hav([r[i - 1].lat, r[i - 1].lon], [r[i].lat, r[i].lon]); return m; }
 function tripUndo(t,before,message){const id=t.id;toast(message,()=>{const trip=DB.trips.find(v=>v.id===id);if(!trip)return;trip.codes=before.filter(c=>C(c));save();render();toast('List change undone');});}
@@ -2063,13 +2114,20 @@ function putCacheFirst(code,button){
 }
 function deleteSavedCache(code) {
   const c = C(code); if (!c) return;
-  const images=c.images || []; delete DB.caches[code]; delete DB.prog[code]; images.forEach(im=>imgDel(im.id)); DB.trips.forEach(t => { t.codes = t.codes.filter(x => x !== code); });
+  const imageIds = new Set([...(c.images || []).map(im => im.id), ...(DB.recovery?.[code] || []).flatMap(v => (v.record?.images || []).map(im => im.id))]);
+  delete DB.caches[code]; delete DB.prog[code]; delete SESSION[code];
+  if (DB.recovery) delete DB.recovery[code];
+  if (Array.isArray(DB.conflicts)) DB.conflicts = DB.conflicts.filter(x => x.code !== code);
+  for (const k of Object.keys(EDIT)) if (k.startsWith(code + '|')) delete EDIT[k];
+  for (const k of Object.keys(EDITMD)) if (k.startsWith(code + '|')) delete EDITMD[k];
+  imageIds.forEach(id => imgDel(id));
+  DB.trips.forEach(t => { t.codes = t.codes.filter(x => x !== code); });
   if (PLANFOCUS === code) PLANFOCUS = null; if (UI.fieldCache === code) UI.fieldCache = null; save(); render(); toast('Removed saved cache');
 }
 const manageListIcon = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h10M3 11h7M3 17h7M14 21l-3 1 1-3L20 11l2 2zM18 13l2 2"/></svg>';
 function planRow(code, i, kind) {
-  const c = C(code), lists = tripsOf(code), done = !!prog(code).logged;
-  const noc = c.lat == null ? ' · <span class="warn" style="display:inline">no coordinates</span>' : '';
+  const c = C(code), pos = cachePosition(code), lists = tripsOf(code), done = !!prog(code).logged;
+  const noc = pos.lat == null ? ' · <span class="warn" style="display:inline">no coordinates</span>' : '';
   const status = statusLine(code).replace(/(?: · )?logged$/, '');
   return `<div class="row ${PLANFOCUS === code ? 'focus' : ''}" data-plan-code="${code}" data-plan-kind="${kind}">${kind === 'in' ? `<button class="grab" data-drag="${code}" aria-label="Drag ${esc(c.name)} to reorder" title="Drag to reorder">⠿</button>` : ''}<span class="idx">${emo(c.type)}${done ? '<span class="cachecheck" aria-label="Complete">✓</span>' : ''}</span>
     <div class="rt"><b><button class="cachelink" data-act="view-cache" data-code="${code}">${esc(c.name)}<span class="rowcode"> · ${esc(c.code)}</span></button></b><small>${esc(c.type)}<span data-distance="${code}" data-distance-prefix=" · ">${distanceText(code) ? ' · ' + esc(distanceText(code)) : ''}</span>${noc}</small>${status || done ? `<small class="rowprogress">${esc(status)}${done ? `${status ? ' · ' : ''}<span class="completed-status">Complete</span>` : ''}</small>` : ''}</div>
@@ -2079,6 +2137,8 @@ function planRow(code, i, kind) {
       : `<button class="btn sm" data-act="addtolist" data-code="${code}">→ list</button>`}</div>`;
 }
 function renderPlan() {
+  clearTimeout(MAP_WHEEL_TIMER);
+  clearTimeout(MAP_TILE_TIMER);
   NEARBY.orderPos=NEARBY.pos?[NEARBY.pos.latitude,NEARBY.pos.longitude]:null;
   if (!Object.keys(DB.caches).length) { $('#app').innerHTML = `<div class="panel empty"><h1>No caches yet</h1><p>Use the ⇄ button at the top right to import a save, a Playwright export or a single cache.</p></div>`; return; }
   const mode = planMode(), t = planTrip(), codes = planCodes(), prov = mapProv();
@@ -2110,14 +2170,16 @@ function renderPlan() {
       ${prov.key ? `<label>API key<input type="text" id="cartokey" placeholder="paste your CARTO key" value="${esc(UI.cartoKey || '')}"></label><div class="note">Free, no account: <a href="https://carto.com/basemaps/apikey/" target="_blank" rel="noopener">carto.com/basemaps/apikey</a>. ${UI.cartoKey ? '' : 'Without a key the map stays blank.'}</div>` : ''}</div>
   </div>
   <div class="panel">${t ? '<p class="note" style="margin-top:0">Drag the ⠿ handle to reorder. Tap ✕ twice to remove a cache.</p>' : ''}${body}</div>`;
-  setTimeout(() => { const m = document.getElementById('map'), n = document.getElementById('tilenote'); if (m && n && UI.mapProvider !== 'off' && !m.querySelector('image') && !(prov.key && !UI.cartoKey)) n.innerHTML += 'Map tiles didn’t load (offline, blocked, or outside this source’s coverage). Try another map source below.'; }, 5000);
+  MAP_TILE_TIMER = setTimeout(() => { const m = document.getElementById('map'), n = document.getElementById('tilenote'); if (m && n && UI.mapProvider !== 'off' && !m.querySelector('image') && !(prov.key && !UI.cartoKey) && !n.textContent.includes('Map tiles didn’t load')) n.innerHTML += 'Map tiles didn’t load (offline, blocked, or outside this source’s coverage). Try another map source below.'; }, 5000);
   bindMapGestures();
 }
 function nearestOrder(t) {
-  const codes = t.codes.filter(c => DB.caches[c] && DB.caches[c].lat != null), rest = t.codes.filter(c => !codes.includes(c));
+  const pos = new Map();
+  t.codes.forEach(c => { const p = C(c) ? cachePosition(c) : null; if (p && p.lat != null && p.lon != null) pos.set(c, [p.lat, p.lon]); });
+  const codes = t.codes.filter(c => pos.has(c)), rest = t.codes.filter(c => !pos.has(c));
   if (codes.length < 2) return;
   const out = [codes.shift()];
-  while (codes.length) { const cur = DB.caches[out[out.length - 1]]; codes.sort((a, b) => hav([cur.lat, cur.lon], [DB.caches[a].lat, DB.caches[a].lon]) - hav([cur.lat, cur.lon], [DB.caches[b].lat, DB.caches[b].lon])); out.push(codes.shift()); }
+  while (codes.length) { const cur = pos.get(out[out.length - 1]); codes.sort((a, b) => hav(cur, pos.get(a)) - hav(cur, pos.get(b))); out.push(codes.shift()); }
   t.codes = out.concat(rest);
 }
 
@@ -2135,7 +2197,7 @@ function prepareOwnerReporting(c){
 function ownerStageFormHTML(code){
  const stages=(C(code).stages||[]).filter(stage=>isOwnerAnswerStage(C(code),stage));
  if(!stages.length)return '';
- return `<section class="owner-verification"><h3>Verification questions for the owner</h3><p class="note">Fill these at the final location, then use Copy answers and send the message to the cache owner.</p>${stages.map(stage=>(stage.inputs||[]).map((def,j)=>`<label class="slab">${esc(def.l)}<textarea class="ans" rows="2" data-sin="${code}|${stage.id}|${j}" placeholder="${esc(expectedInputPlaceholder(def))}">${esc(prog(code).st?.[stage.id]?.in?.[j]||'')}</textarea></label>`).join('')).join('')}</section>`;
+ return `<section class="owner-verification"><h3>Verification questions for the owner</h3><p class="note">Fill these at the final location, then use Copy answers and send the message to the cache owner.</p>${stages.map(stage=>(stage.inputs||[]).map((def,j)=>`<label class="slab">${esc(def.l)}<textarea class="ans" rows="2" data-sin="${code}|${stage.id}|${j}" placeholder="${esc(expectedInputPlaceholder(def))}">${esc(prog(code).st?.[stage.id]?.in?.[j]??'')}</textarea></label>`).join('')).join('')}</section>`;
 }
 function ownerStageAnswers(code) {
   const c=C(code);return (c?.stages||[]).filter(stage=>isOwnerAnswerStage(c,stage)).flatMap(stage=>(stage.inputs||[]).map((def,i)=>({label:def.l,value:String(prog(code).st?.[stage.id]?.in?.[i]??'').trim()})));
@@ -2144,8 +2206,8 @@ function buildMsg(code) {
   const c = C(code), a = prog(code).ans || {}, lines = [];
   qList(code).forEach((q, i) => {
     if (q.type === 'image') { if (isMetroTour(code) ? metroDone(i) : a[q.id] === 'Photo will be attached to log!' || (c.images || []).some(im => im.qid === q.id)) lines.push(`${qnum(q, i)}. Photo will be attached to log!`); return; }
-    const v = a[q.id]; if (v && typeof v === 'object') { const sub = (q.answerFields || []).map(f => `${f.label}: ${String(v[f.id] || '').trim()}${v[f.id] && f.unit ? ' ' + f.unit : ''}`).filter(x => !/:\s*$/.test(x)); if (sub.length) lines.push(`${qnum(q, i)}. ${sub.join('; ')}`); }
-    else if (String(v || '').trim()) lines.push(`${qnum(q, i)}. ${String(v).trim()}`);
+    const v = a[q.id]; if (v && typeof v === 'object') { const sub = (q.answerFields || []).map(f => { const raw = String(v[f.id] ?? '').trim(); return raw ? `${f.label}: ${raw}${f.unit ? ' ' + f.unit : ''}` : ''; }).filter(Boolean); if (sub.length) lines.push(`${qnum(q, i)}. ${sub.join('; ')}`); }
+    else if (v != null && String(v).trim()) lines.push(`${qnum(q, i)}. ${String(v).trim()}`);
   });
   ownerStageAnswers(code).forEach((answer,i)=>{if(answer.value)lines.push(`${qList(code).length+i+1}. ${answer.label}: ${answer.value}`);});
   const kind = c.type === 'EarthCache' ? 'EarthCache' : c.type === 'Virtual' ? 'virtual cache' : 'cache';
@@ -2158,7 +2220,7 @@ function photoBadge(c) {
   return `<div>${b}${(p.evidence || []).map(e => `<div class="ev">“${esc(e)}”</div>`).join('')}</div>`;
 }
 function taskHTML(code, q, i) {
-  const on = !!EDIT[code + '|' + q.id], a = (prog(code).ans || {})[q.id] || '';
+  const on = !!EDIT[code + '|' + q.id], a = (prog(code).ans || {})[q.id] ?? '';
   const edit = on ? `<div class="edit"><label class="slab">Title (optional)<input type="text" data-qfield="${code}|${q.id}|title" value="${esc(q.title || '')}"></label>
       <label class="slab">Full prompt / instructions<textarea data-qprompt="${code}|${q.id}" rows="3">${esc(q.prompt)}</textarea></label>
       <label class="slab">Location reference<input type="text" data-qfield="${code}|${q.id}|location" value="${esc(q.location || '')}" placeholder="e.g. Behind Time 4 Love"></label>
@@ -2170,9 +2232,9 @@ function taskHTML(code, q, i) {
   const detail = [q.location ? `<b>Where:</b> ${esc(q.location)}` : '', q.context ? esc(q.context) : '', q.instructions && q.instructions !== q.prompt ? esc(q.instructions) : ''].filter(Boolean).join('<br>');
   let answer = '';
   if (q.type === 'image') { const n = (C(code).images || []).filter(im => im.qid === q.id).length; answer = `<div class="photoanswer"><label class="btn sm pri">Open camera / choose photo<input type="file" accept="image/*" capture="user" hidden data-qphoto="${code}|${q.id}"></label><small>${n ? `${n} photo${n > 1 ? 's' : ''} attached · ` : ''}On iPhone this requests the front-facing camera when the browser supports it. Exported answer: “Photo will be attached to log!”</small></div>`; }
-  else if ((q.answerFields || []).length) { const obj = a && typeof a === 'object' ? a : {}; answer = `<div class="grid">${q.answerFields.map(f => `<label>${esc(f.label)}<input type="${f.type === 'number' ? 'number' : 'text'}" data-afield="${code}|${q.id}|${f.id}" placeholder="${esc(expectedInputPlaceholder(f,q.prompt||q.title||''))}" value="${esc(obj[f.id] || '')}"></label>`).join('')}</div>`; }
+  else if ((q.answerFields || []).length) { const obj = a && typeof a === 'object' ? a : {}; answer = `<div class="grid">${q.answerFields.map(f => `<label>${esc(f.label)}<input type="${f.type === 'number' ? 'number' : 'text'}" data-afield="${code}|${q.id}|${f.id}" placeholder="${esc(expectedInputPlaceholder(f,q.prompt||q.title||''))}" value="${esc(obj[f.id] ?? '')}"></label>`).join('')}</div>`; }
   else if (q.type === 'confirmation') answer = `<label class="chk"><input type="checkbox" data-acheck="${code}|${q.id}" ${a ? 'checked' : ''}> Confirmed</label>`;
-  else answer = `<textarea class="ans" data-ans="${code}|${q.id}" rows="${q.type === 'textarea' ? 3 : 1}" placeholder="${esc(expectedInputPlaceholder(q))}">${esc(typeof a === 'string' ? a : '')}</textarea>`;
+  else answer = `<textarea class="ans" data-ans="${code}|${q.id}" rows="${q.type === 'textarea' ? 3 : 1}" placeholder="${esc(expectedInputPlaceholder(q))}">${esc(typeof a === 'string' || typeof a === 'number' ? a : '')}</textarea>`;
   return `<div class="task"><div class="q"><span class="n">${esc(qnum(q, i))}</span><span class="qt">${esc(q.title || q.prompt || 'Photo task')}</span>
     <button class="pen ${on ? 'on' : ''}" data-act="editq" data-code="${code}" data-qid="${q.id}" aria-label="${on ? 'Finish editing question' : 'Edit question'}" title="${on ? 'Finish editing' : 'Edit question'}">${on ? CHECK : PEN}</button></div>${q.title && q.prompt ? `<div class="qdetail">${esc(q.prompt)}</div>` : ''}${detail ? `<div class="qdetail">${detail}</div>` : ''}${opts}${edit}<div class="qanswer">${answer}</div></div>`;
 }
@@ -2270,7 +2332,7 @@ function stageHTML(code, s, i, cur) {
     ${EDITMD[code + '|' + s.id] ? mdField(code, s.id, 'desc', s.desc || '', 4, 'Text') : (s.desc && !s.inputs.some(d=>d.l.trim()===s.desc.trim()) ? `<div class="desc md">${renderMd(s.desc)}</div>` : '')}
     ${(s.choices || []).length ? `<div class="choices">${s.choices.map(ch => `<label class="choice"><input type="radio" name="choice-${code}-${s.id}" data-schoice="${code}|${s.id}" value="${esc(ch.id)}" ${((st.in || {})._choice === ch.id) ? 'checked' : ''}><span><b>${esc(ch.label)}</b>${ch.note ? `<small>${esc(ch.note)}</small>` : ''}</span></label>`).join('')}</div>` : ''}
     ${i===0 && C(code).extra?.coords_corrected && (!s.coords || s.coords===C(code).coords) ? `<label>Original first-stage coordinates<input data-soriginal="${code}|${s.id}" value="${esc(st.original||'')}" placeholder="N … W … from original listing"></label>`:''}
-    ${s.inputs.length && !(isOwnerAnswerStage(C(code),s)) ? `<div class="grid">${s.inputs.map((d, j) => `<div><span class="sprompt" contenteditable="true" role="textbox" aria-label="Edit prompt for ${esc(d.L || 'field ' + (j + 1))}" data-slabel="${code}|${s.id}|${j}">${esc(d.l || ('Value of ' + d.L))}</span><input style="${['observations','derived'].includes(d.transform?.kind)?'display:none':''}" inputmode="${d.kind === 'text' || d.transform?.kind==='alphabet' ? 'text' : 'decimal'}" data-sin="${code}|${s.id}|${j}" aria-label="Answer for ${esc(d.L || d.l)}" placeholder="${esc(observationPlaceholder(d))}" value="${esc(typeof st.in?.[j]==='object'?st.in[j].value||'':st.in?.[j]||'')}">${d.transform?.kind==='observations'?d.transform.labels.map((label,k)=>`<label>${esc(label)}<input data-rawpart="${code}|${s.id}|${j}|${k}" placeholder="${esc(expectedInputPlaceholder({label,type:'number'}))}" value="${esc(st.in?.[j]?.[k]||'')}" inputmode="decimal"></label>`).join(''):''}${d.transform?.steps?.some(step=>step.op==='chooseDigit')?`<label>Which digit? (source is ambiguous)<select data-rawpart="${code}|${s.id}|${j}|position"><option value="">Choose if more than one digit</option>${[1,2].map(k=>`<option value="${k}" ${st.in?.[j]?.position==k?'selected':''}>Digit ${k}</option>`).join('')}</select></label>`:''}${d.transform?'<small class="calculation-hint">Calculated automatically</small>':''}${d.L?`<small data-derived="${code}|${s.id}|${j}"></small>`:''}</div>`).join('')}</div>` : ''}
+    ${s.inputs.length && !(isOwnerAnswerStage(C(code),s)) ? `<div class="grid">${s.inputs.map((d, j) => `<div><span class="sprompt" contenteditable="true" role="textbox" aria-label="Edit prompt for ${esc(d.L || 'field ' + (j + 1))}" data-slabel="${code}|${s.id}|${j}">${esc(d.l || ('Value of ' + d.L))}</span><input style="${['observations','derived'].includes(d.transform?.kind)?'display:none':''}" inputmode="${d.kind === 'text' || d.transform?.kind==='alphabet' ? 'text' : 'decimal'}" data-sin="${code}|${s.id}|${j}" aria-label="Answer for ${esc(d.L || d.l)}" placeholder="${esc(observationPlaceholder(d))}" value="${esc(typeof st.in?.[j]==='object'?(st.in[j]?.value??''):(st.in?.[j]??''))}">${d.transform?.kind==='observations'?d.transform.labels.map((label,k)=>`<label>${esc(label)}<input data-rawpart="${code}|${s.id}|${j}|${k}" placeholder="${esc(expectedInputPlaceholder({label,type:'number'}))}" value="${esc(st.in?.[j]?.[k]??'')}" inputmode="decimal"></label>`).join(''):''}${d.transform?.steps?.some(step=>step.op==='chooseDigit')?`<label>Which digit? (source is ambiguous)<select data-rawpart="${code}|${s.id}|${j}|position"><option value="">Choose if more than one digit</option>${[1,2].map(k=>`<option value="${k}" ${st.in?.[j]?.position==k?'selected':''}>Digit ${k}</option>`).join('')}</select></label>`:''}${d.transform?'<small class="calculation-hint">Calculated automatically</small>':''}${d.L?`<small data-derived="${code}|${s.id}|${j}"></small>`:''}</div>`).join('')}</div>` : ''}
     ${s.offset?.base==='manual' ? `<label>Original posted coordinates (saved cache coordinates are corrected)<input data-sbase="${code}|${s.id}" value="${esc(st.base||'')}" placeholder="Enter original N … W … from listing"></label>` : ''}
     ${s.manual_coords ? `<label>Coordinates returned by checker / found on site<input data-sresolved="${code}|${s.id}" value="${esc(st.solved||'')}" placeholder="N 38° … W 077° …"></label>` : ''}
     <div id="seq-${code}-${s.id}"></div><div class="res" id="sres-${code}-${s.id}"></div>
@@ -2312,7 +2374,7 @@ function updStage(code, sid) {
   const c = C(code), s = (c.stages || []).find(x => x.id === sid); if (!s) return;
   const r = stageResult(code, sid);
   const eq = document.getElementById(`seq-${code}-${sid}`), res = document.getElementById(`sres-${code}-${sid}`);
-  if (eq) eq.innerHTML = r.n && r.lat == null ? `<div class="f"><div class="lab">N =</div><div class="eq">${r.n.h}</div></div><div class="f"><div class="lab">${s.E && !s.W ? 'E' : 'W'} =</div><div class="eq">${r.w.h}</div></div>` : '';
+  if (eq) eq.innerHTML = r.n && r.lat == null ? `<div class="f"><div class="lab">${s.S && !s.N ? 'S' : 'N'} =</div><div class="eq">${r.n.h}</div></div><div class="f"><div class="lab">${s.E && !s.W ? 'E' : 'W'} =</div><div class="eq">${r.w.h}</div></div>` : '';
   if (!res) return;
   let x = '';
   if(s.offset)x+=`<div class="note">Offset in minutes: latitude ${esc(s.offset.lat)}, longitude magnitude ${esc(s.offset.lon)}.${r.lat==null?' Waiting for observations and original/base coordinates.':''}</div>`;
@@ -2713,9 +2775,7 @@ document.addEventListener('click', async e => {
     closeModal(); save(); render(); return;
   }
   if (act === 'deltrip') { DB.trips = DB.trips.filter(t => t.id !== el.dataset.id); if (UI.planTrip === el.dataset.id) UI.planTrip = null; if (UI.scope.id === el.dataset.id) UI.scope = {k: 'unstarted'}; if (UI.planScope?.id === el.dataset.id) UI.planScope = {k: 'all'}; closeModal(); save(); render(); return; }
-  if (act === 'zoomin') { PLANZOOM = Math.min(4, PLANZOOM + 1); renderPlan(); return; }
-  if (act === 'zoomout') { PLANZOOM = Math.max(-2, PLANZOOM - 1); renderPlan(); return; }
-  if (act === 'autozoom') { PLANZOOM = 0; PLANPAN = {x:0,y:0}; renderPlan(); return; }
+  if (act === 'autozoom') { clearTimeout(MAP_WHEEL_TIMER); PLANZOOM = 0; PLANPAN = {x:0,y:0}; renderPlan(); return; }
   if (act === 'mapmark') {
     if (MAPMOVED) { MAPTAP=null; return; }
     const now=performance.now(), scope=JSON.stringify(UI.planScope), last=MAPTAP;
@@ -2730,8 +2790,7 @@ document.addEventListener('click', async e => {
   if (act === 'nearby-refresh') { NEARBY.orderPos=NEARBY.pos?[NEARBY.pos.latitude,NEARBY.pos.longitude]:null; { if(NEARBY.watch!=null)navigator.geolocation.clearWatch(NEARBY.watch); NEARBY.watch=null; requestNearbyLocation(NEARBY.high); } render(); return; }
   if(act==='edit-final-info'){const p=prog(code),c=C(code);openModal(`<h2>Edit final details</h2>${!scrapedFinal(code)?`<label class="slab">Saved final coordinates<input id="edit-final-coords" type="text" value="${esc(p.solved||'')}" placeholder="N … W …"></label>`:''}<label class="slab">Hide and container details<textarea id="final-info-text" rows="6">${esc(Object.hasOwn(p,'final_details_override')?p.final_details_override:finalFacts(c).join('\n\n'))}</textarea></label><label class="slab">Hint<textarea id="final-hint-text" rows="3">${esc(Object.hasOwn(p,'final_hint_override')?p.final_hint_override:c.hint||'')}</textarea></label><button class="btn pri" data-act="save-final-info" data-code="${code}">Save details</button><button class="btn" data-act="closemodal">Cancel</button>`);return;}
   if(act==='save-final-info'){const p=PR(code);const coordinates=g('edit-final-coords');if(coordinates&&!scrapedFinal(code)){p.solved=coordinates.value;p.finalReviewed=true;p.solved_source='Entered final coordinates';}p.final_details_override=g('final-info-text').value;p.final_hint_override=g('final-hint-text').value;save();closeModal();refreshSavedFinal(code);toast('Final details saved');return;}
-  if(act==='toggle-stage-override'){PR(code).allow_incomplete_stages=!allowEarlierCompletion(code);save();rerenderCard(code);return;}
-  if(act==='jump-final-details'||act==='go-final-stage'){if(!finalSectionReady(code))return;const target=document.getElementById('final-section-'+code);target?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});target?.setAttribute('tabindex','-1');target?.focus({preventScroll:true});return;}
+  if(act==='jump-final-details'){if(!finalSectionReady(code))return;const target=document.getElementById('final-section-'+code);target?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});target?.setAttribute('tabindex','-1');target?.focus({preventScroll:true});return;}
   if(act==='field-progress'||act==='field-undo'){
     if(el.dataset.completing==='true')return;
     const p=PR(code),previous={logged:!!p.logged,sent:!!p.sent,session:SESSION[code]};if(act==='field-undo'){if(p.logged)p.logged=false;else p.sent=false;delete SESSION[code];}
@@ -2750,7 +2809,6 @@ document.addEventListener('click', async e => {
     }
     togglePlanCode(code); return;
   }
-  if (act === 'up' || act === 'down') { const t = planTrip(); if (!t) return; const i = t.codes.indexOf(code), j = act === 'up' ? i - 1 : i + 1; if (j >= 0 && j < t.codes.length) { const before=[...t.codes];[t.codes[i],t.codes[j]]=[t.codes[j],t.codes[i]];PLANFOCUS=code;save();render();tripUndo(t,before,'List order updated'); } return; }
   if(act==='auto'){const t=planTrip();if(t){const before=[...t.codes];nearestOrder(t);save();render();tripUndo(t,before,'List reordered by distance');}return;}
   if(act==='clearplan'){const t=planTrip();if(t){const before=[...t.codes];t.codes=[];save();render();tripUndo(t,before,'List emptied');}return;}
   if (act === 'remove-plan-cache') {
@@ -2759,12 +2817,13 @@ document.addEventListener('click', async e => {
   }
   if (act === 'copy') { await copyText(buildMsg(code)); return; }
   if (act === 'stage-checker') {
-    const s = C(code).stages.find(x => x.id === el.dataset.sid), r = s && stageResult(code, s.id), win = window.open('', '_blank');
+    const s = C(code).stages.find(x => x.id === el.dataset.sid), r = s && stageResult(code, s.id), url = safeWebURL(el.dataset.url);
+    const win = url ? window.open('', '_blank') : null;
     if(r && r.lat!=null)await copyText(dmText(r.lat,r.lon));
-    if (win) { win.opener=null; if(safeWebURL(el.dataset.url)) win.location.href=el.dataset.url; else win.close(); } else if(safeWebURL(el.dataset.url)) window.open(el.dataset.url, '_blank', 'noopener');  return;
+    if (win) { win.opener=null; win.location.href=url; } else if (url) window.open(url, '_blank', 'noopener'); return;
   }
   if (act === 'editq') { const k = code + '|' + el.dataset.qid; EDIT[k] = !EDIT[k]; rerenderCard(code); return; }
-  if (act === 'delq') { const c = C(code); c.questions = c.questions.filter(q => q.id !== el.dataset.qid); if (prog(code).ans) delete prog(code).ans[el.dataset.qid]; save(); rerenderCard(code); return; }
+  if (act === 'delq') { const c = C(code); c.questions = c.questions.filter(q => q.id !== el.dataset.qid); if (prog(code).ans) delete prog(code).ans[el.dataset.qid]; delete EDIT[code + '|' + el.dataset.qid]; save(); rerenderCard(code); return; }
   if (act === 'addq') { const q = {id: 'q' + uid(), n: '', prompt: 'New question', title: '', type: 'text', location: '', context: '', instructions: '', options: [], answerFields: []}; C(code).questions.push(q); EDIT[code + '|' + q.id] = true; save(); rerenderCard(code); return; }
   if (act === 'pickemoji') { const i = g('temoji'); if (i) i.value = el.dataset.e; return; }
   if (act === 'edit-details') { detailsModal(code); return; }
@@ -2774,10 +2833,14 @@ document.addEventListener('click', async e => {
     closeModal(); save(); rerenderCard(code); renderDrawer(); return;
   }
   if (act === 'edit-stages') { stagesModal(code); return; }
-  if (act === 'suggest') { const c = C(code), st = suggestStages(c), box = g('stext'); if (!st.length) { toast('No formulas or coordinates found in the description. Add stages by hand or use the AI prompt in Sync.'); return; } if (box.value.trim() && ARMED !== 'sug') { ARMED = 'sug'; el.textContent = 'Tap again to replace the text below'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Suggest from description'; }, 3500); return; } ARMED = ''; box.value = stagesToText(st,false); toast(st.length + ' stage' + (st.length > 1 ? 's' : '') + ' suggested — check them'); return; }
+  if (act === 'suggest') {
+    const c = C(code), st = suggestStages(c), box = g('stext');
+    if (!st.length) { toast('No formulas or coordinates found in the description. Add stages by hand or use the AI prompt in Sync.'); return; }
+    if (box.value.trim() && ARMED !== 'sug') { showButtonConfirmation(el, () => { ARMED = 'sug'; el.textContent = 'Tap again to replace the text below'; }, () => { if (ARMED === 'sug') ARMED = ''; if (el.isConnected) el.textContent = 'Suggest from description'; }, 3500); return; }
+    dismissButtonConfirmation(); box.value = stagesToText(st, false); toast(st.length + ' stage' + (st.length > 1 ? 's' : '') + ' suggested — check them'); return;
+  }
   if (act === 'stages-ok') { C(code).auto_stages = false; save(); rerenderCard(code); return; }
   if (act === 'copy-prompt') { await copyText(AI_PROMPT); return; }
-  if (act === 'edit-notes') { const k = code + '|_notes'; EDITMD[k] = !EDITMD[k]; const open = [...document.querySelectorAll(`#card-${code} details.stage`)].map(d => d.open); rerenderCard(code); document.querySelectorAll(`#card-${code} details.stage`).forEach((d, i) => { d.open = open[i] || d.open; }); if (EDITMD[k]) { const t = document.querySelector(`#card-${code} .mdta[data-mdf="${code}|_|notes"]`); if (t) t.focus(); } return; }
   if (act === 'edit-stage-text') { const k = code + '|' + el.dataset.sid; EDITMD[k] = !EDITMD[k]; const open = [...document.querySelectorAll(`#card-${code} details.stage`)].map(d => d.open); rerenderCard(code); document.querySelectorAll(`#card-${code} details.stage`).forEach((d, i) => { d.open = open[i] || d.open; }); if (EDITMD[k]) { const t = document.querySelector(`#card-${code} .mdta[data-mdf^="${code}|${el.dataset.sid}|desc"]`); if (t) t.focus(); } return; }
   if (act === 'addtolist') { addToListModal(code); return; }
   if (act === 'pickto') {
@@ -2793,23 +2856,18 @@ document.addEventListener('click', async e => {
   }
   if (act === 'confirm-remove') { closeModal(); deleteSavedCache(code); return; }
   if(act==='metro-map'){openMetroMap();return;}
-  if(act==='metro-close'||act==='sheet-close'){dismissSheet();return;}
-  if(act==='metro-station'){closeModal();rerenderCard(METRO_CODE);const s=document.getElementById('metro-station-'+el.dataset.i);if(s){s.open=true;s.scrollIntoView({block:'start'});}return;}
+  if(act==='sheet-close'){dismissSheet();return;}
   if (act === 'closemodal') { closeModal(); return; }
   if (act === 'compass') { openCompass(+el.dataset.lat, +el.dataset.lon, el.dataset.name); return; }
-  if (act === 'closecompass') { closeCompass(); return; }
   if (act === 'navstart') { startNav(true); schedPaint(); return; }
   if (act === 'north') { UI.north = UI.north === 'magnetic' ? 'true' : 'magnetic'; save(); const T = NAV.target; stopNav(); if (T) openCompass(T.lat, T.lon, T.name); return; }
   if (act === 'reopen') { PR(code).logged=false;delete SESSION[code];save();rerenderCard(code);renderDrawer();toast('Log status undone');return; }
   if (act === 'viewimg') { openViewer(code, +el.dataset.i); return; }
   if (act === 'vclose') { closeViewer(); return; }
-  if (act === 'vzoom') { const st = g('vwstage'); vwZoomAt(+el.dataset.f, st.clientWidth / 2, st.clientHeight / 2); return; }
   if (act === 'vfit') { vwFit(); return; }
-  if (act === 'vnav') { const n = C(VW.code).images.length; openViewer(VW.code, (VW.i + (+el.dataset.d) + n) % n); return; }
-  if (act === 'vrot') { await rotateImage(VW.code, VW.i); openViewer(VW.code, VW.i); return; }
   if (act === 'vdel') {
-    if (ARMED !== 'vdel') { ARMED = 'vdel'; el.dataset.confirm='1';el.setAttribute('aria-label','Confirm delete image');el.title='Tap again to delete';toast('Tap the delete icon again to delete this image'); setTimeout(() => { ARMED = ''; if (el.isConnected) {delete el.dataset.confirm;el.setAttribute('aria-label','Delete image');el.title='Delete image';} }, 3000); return; }
-    ARMED = ''; const c = C(VW.code), im = c.images[VW.i]; c.images.splice(VW.i, 1); await imgDel(im.id); save();
+    if (ARMED !== 'vdel') { showButtonConfirmation(el, () => { ARMED = 'vdel'; el.dataset.confirm='1'; el.setAttribute('aria-label','Confirm delete image'); el.title='Tap again to delete'; toast('Tap the delete icon again to delete this image'); }, () => { if (ARMED === 'vdel') ARMED = ''; if (el.isConnected) { delete el.dataset.confirm; el.setAttribute('aria-label','Delete image'); el.title='Delete image'; } }, 3000); return; }
+    dismissButtonConfirmation(); const c = C(VW.code), im = c.images[VW.i]; c.images.splice(VW.i, 1); await imgDel(im.id); save();
     if (c.images.length) openViewer(VW.code, Math.min(VW.i, c.images.length - 1)); else closeViewer(); return;
   }
   if (act === 'exp-dl' || act === 'exp-copy' || act === 'exp-all') {
@@ -2826,16 +2884,19 @@ document.addEventListener('click', async e => {
   }
   if (act === 'imp-paste') { try { const t = await navigator.clipboard.readText(); g('impbox').value = t; g('impmsg').className = 'note'; g('impmsg').textContent = t ? 'Pasted — pick where it goes, then tap Import.' : 'Clipboard is empty.'; } catch (err) { g('impmsg').className = 'note err'; g('impmsg').textContent = 'Clipboard access was blocked — paste into the box instead.'; } return; }
   if (act === 'imp-go') {
+    if (UI.importMode === 'replace' && ARMED !== 'imp') { showButtonConfirmation(el, () => { ARMED = 'imp'; el.textContent = 'Tap again to replace everything'; }, () => { if (ARMED === 'imp') ARMED = ''; if (el.isConnected) el.textContent = 'Import'; }, 4000); return; }
+    dismissButtonConfirmation();
     el.disabled = true; try {
-    if (UI.importMode === 'replace' && ARMED !== 'imp') { ARMED = 'imp'; el.textContent = 'Tap again to replace everything'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Import'; }, 4000); return; }
-    ARMED = ''; const r = await importSave(g('impbox').value, {mode: UI.importMode, dest: UI.importDest, newName: UI.importNew, newEmoji: UI.importEmoji});
+    const r = await importSave(g('impbox').value, {mode: UI.importMode, dest: UI.importDest, newName: UI.importNew, newEmoji: UI.importEmoji});
     if (UI.scope.k === 'trip' && !DB.trips.some(t => t.id === UI.scope.id)) UI.scope = {k: 'unstarted'};
     if (r.ok) render();
     const m = g('impmsg'); m.className = 'note ' + (r.ok ? 'okm' : 'err'); m.textContent = r.msg; return;
     } finally { if (el.isConnected) el.disabled = false; }
   }
   if (act === 'imp-undo') { try { const snap = localStorage.getItem(UNDO_KEY); if (snap) { restoreDB(snap); localStorage.removeItem(UNDO_KEY); save(); render(); const m = g('impmsg'); m.className = 'note okm'; m.textContent = 'Last import undone'; } } catch (err) {} return; }
-  if (act === 'reset') { if (ARMED !== 'reset') { ARMED = 'reset'; el.textContent = 'Tap again to erase everything'; setTimeout(() => { ARMED = ''; if (el.isConnected) el.textContent = 'Erase everything in this browser'; }, 4000); return; } ARMED = ''; el.disabled=true;
+  if (act === 'reset') {
+    if (ARMED !== 'reset') { showButtonConfirmation(el, () => { ARMED = 'reset'; el.textContent = 'Tap again to erase everything'; }, () => { if (ARMED === 'reset') ARMED = ''; if (el.isConnected) el.textContent = 'Erase everything in this browser'; }, 4000); return; }
+    dismissButtonConfirmation(); el.disabled=true;
     try {
       await clearStoredImages();
       restoreDB(JSON.stringify(freshDB()));
@@ -2863,8 +2924,10 @@ function finishPlanDrag(e) {
   if (!PLAN_DRAG || (e && e.pointerId !== PLAN_DRAG.id)) return;
   const d = PLAN_DRAG, t = planTrip(); PLAN_DRAG = null; document.querySelectorAll('.row.dragover,.row.dragging').forEach(r => r.classList.remove('dragover', 'dragging'));
   if (!t || !d.moved) return;
-  const visible = [...document.querySelectorAll('.row[data-plan-kind="in"]')].map(r => r.dataset.planCode), missing = t.codes.filter(c => !visible.includes(c));
-  t.codes = visible.concat(missing); PLANFOCUS = d.code; save(); renderPlan(); toast('List order updated');
+  const before = [...t.codes], visible = [...document.querySelectorAll('.row[data-plan-kind="in"]')].map(r => r.dataset.planCode), missing = t.codes.filter(c => !visible.includes(c));
+  const next = visible.concat(missing);
+  if (jsonEqual(before, next)) return;
+  t.codes = next; PLANFOCUS = d.code; save(); renderPlan(); tripUndo(t, before, 'List order updated');
 }
 document.addEventListener('pointerup', finishPlanDrag);
 document.addEventListener('pointercancel', finishPlanDrag);
@@ -2883,24 +2946,23 @@ document.addEventListener('input', e => {
   const t = e.target, d = t.dataset;
   if (d.mdf) { const [c, sid, f] = d.mdf.split('|'); if (sid === '_') { PR(c).notes = t.value; t.previousElementSibling.innerHTML = mdMarkup(t.value); autogrow(t); scheduleSave(); return; } const st = C(c).stages.find(x => x.id === sid); if (st) { st[f] = f === 'note' ? t.value.replace(/\n/g, ' ') : t.value; if (f === 'note' && t.value !== st[f]) t.value = st[f]; t.previousElementSibling.innerHTML = mdMarkup(t.value); autogrow(t); scheduleSave(); } return; }
   if (d.ans) { const [c, q] = d.ans.split('|'); PR(c).ans[q] = t.value; autogrow(t); scheduleSave(); refreshCard(c); return; }
-  if (d.qprompt) { const [c, q] = d.qprompt.split('|'), qq = C(c).questions.find(x => x.id === q); if (qq) { qq.prompt = t.value; const qt = t.closest('.task').querySelector('.qt'); if (qt) qt.textContent = t.value; scheduleSave(); refreshCard(c); } return; }
-  if (d.qfield) { const [c, q, f] = d.qfield.split('|'), qq = C(c).questions.find(x => x.id === q); if (qq) { qq[f] = t.value; scheduleSave(); refreshCard(c); } return; }
-  if (d.qtype) { const [c, q] = d.qtype.split('|'), qq = C(c).questions.find(x => x.id === q); if (qq) { qq.type = t.value; scheduleSave(); rerenderCard(c); } return; }
+  if (d.qprompt) { const [c, q] = d.qprompt.split('|'), qq = C(c).questions.find(x => x.id === q); if (qq) { qq.prompt = t.value; const qt = t.closest('.task').querySelector('.qt'); if (qt && !qq.title) qt.textContent = t.value || 'Photo task'; scheduleSave(); refreshCard(c); } return; }
+  if (d.qfield) { const [c, q, f] = d.qfield.split('|'), qq = C(c).questions.find(x => x.id === q); if (qq) { qq[f] = t.value; if (f === 'title') { const qt = t.closest('.task')?.querySelector('.qt'); if (qt) qt.textContent = t.value || qq.prompt || 'Photo task'; } scheduleSave(); refreshCard(c); } return; }
   if (d.afield) { const [c, q, f] = d.afield.split('|'), p = PR(c); if (!p.ans[q] || typeof p.ans[q] !== 'object') p.ans[q] = {}; p.ans[q][f] = t.value; scheduleSave(); refreshCard(c); return; }
   if (d.qnum) { const [c, q] = d.qnum.split('|'), qq = C(c).questions.find(x => x.id === q); if (qq) { qq.n = t.value.trim().replace(/[.):]+$/, ''); const n = t.closest('.task').querySelector('.n'); if (n) n.textContent = qq.n || ''; scheduleSave(); refreshCard(c); } return; }
   if(d.soriginal){const [code,sid]=d.soriginal.split('|');const p=PR(code);p.st[sid]=p.st[sid]||{in:{},done:false};p.st[sid].original=t.value;scheduleSave();refreshStageResults(code);return;}
   if(d.sbase){const [code,sid]=d.sbase.split('|');const p=PR(code);p.st[sid]=p.st[sid]||{in:{},done:false};p.st[sid].base=t.value;scheduleSave();refreshStageResults(code);return;}
   if(d.sresolved){const [code,sid]=d.sresolved.split('|');const p=PR(code);p.st[sid]=p.st[sid]||{in:{},done:false};p.st[sid].solved=t.value;scheduleSave();refreshStageResults(code);return;}
-  if(d.finalLocation){const code=d.finalLocation;if(scrapedFinal(code))return;const p=PR(code);p.solved=t.value;p.finalReviewed=true;p.solved_source='Entered final coordinates';scheduleSave();refreshSavedFinal(code);refreshNearbyLabels();refreshHeader();return;}
   if(d.rawpart){const [code,sid,j,key]=d.rawpart.split('|'),p=PR(code);const state=p.st[sid]||(p.st[sid]={in:{},done:false});const old=state.in[j];state.in[j]=old&&typeof old==='object'?{...old}:{};delete state.in[j].legacy;state.in[j][key]=t.value;scheduleSave();refreshStageResults(code);return;}
-  if (d.sin) { const [c, s, j] = d.sin.split('|'), p = PR(c), st = p.st[s] || (p.st[s] = {in: {}, done: false}); if(st.in[j]&&typeof st.in[j]==='object'&&st.in[j].position)st.in[j]={value:t.value,position:st.in[j].position};else st.in[j]=t.value; scheduleSave(); refreshStageResults(c); return; }
+  if (d.sin) { const [c, s, j] = d.sin.split('|'), p = PR(c), st = p.st[s] || (p.st[s] = {in: {}, done: false}); if(st.in[j]&&typeof st.in[j]==='object'&&st.in[j].position)st.in[j]={value:t.value,position:st.in[j].position};else st.in[j]=t.value; if (t.tagName === 'TEXTAREA') autogrow(t); scheduleSave(); refreshStageResults(c); return; }
   if (d.solved) { PR(d.solved).solved = t.value; scheduleSave(); updPuzzle(d.solved); return; }
   if (d.notes) { PR(d.notes).notes = t.value; autogrow(t); scheduleSave(); return; }
-  if (t.id === 'decl') { UI.decl = parseFloat(t.value); scheduleSave(); schedPaint(); return; }
+  if (t.id === 'decl') { UI.decl = validNum(t.value) ? Number(t.value) : null; scheduleSave(); schedPaint(); return; }
   if (t.id === 'impnew') { UI.importNew = t.value; scheduleSave(); }
   if (t.id === 'impemoji') { const g1 = firstGrapheme(t.value); if (t.value !== g1) t.value = g1; UI.importEmoji = g1; scheduleSave(); }
   if (t.id === 'temoji') { const g1 = firstGrapheme(t.value); if (t.value !== g1) t.value = g1; }
 });
+const STAGE_COMPLETE_TIMERS = new Map();
 document.addEventListener('change', async e => {
   const t = e.target, d = t.dataset;
   if(d.metroCheck!=null){setMetroDone(+d.metroCheck,t.checked,t.closest('label')||t);return;}
@@ -2910,23 +2972,9 @@ document.addEventListener('change', async e => {
   if (d.acheck) { const [c, q] = d.acheck.split('|'); PR(c).ans[q] = t.checked ? 'Confirmed' : ''; save(); refreshCard(c); return; }
   if (d.schoice) { const [c, s] = d.schoice.split('|'), p = PR(c), st = p.st[s] || (p.st[s] = {in: {}, done: false}); st.in._choice = t.value; save(); refreshStageResults(c); return; }
   if (d.attach) { attachImages(d.attach, [...t.files]); t.value = ''; return; }
-  if (d.chk) {
-    const c = d.code, p = PR(c), card = document.getElementById('card-' + c), wrap = document.getElementById('logwrap-' + c);
-    if (d.chk === 'sent') {
-      p.sent = t.checked; if (wrap) wrap.hidden = !t.checked;
-      if (!t.checked && p.logged) { p.logged = false; if (card) card.classList.remove('done'); const lb = card && card.querySelector('[data-chk="logged"]'); if (lb) lb.checked = false; }
-    } else {
-      p.logged = t.checked; if (card) card.classList.toggle('done', t.checked);
-      if (t.checked) SESSION[c] = UI.scope.k; else delete SESSION[c];
-      if (t.checked) {
-        confetti(t,'cache'); const list = fieldCodes(), next = list.slice(list.indexOf(c) + 1).find(x => !prog(x).logged);
-        if (next && UI.scope.k === 'trip' && !UI.fieldCache) setTimeout(() => { const n = document.getElementById('card-' + next); if (n && n.scrollIntoView) n.scrollIntoView({behavior: 'smooth', block: 'start'}); }, 700);
-      }
-    }
-    save(); refreshHeader(); renderDrawer(); return;
-  }
   if (d.sdone) {
-    const [c, s] = d.sdone.split('|'), p = PR(c), st = p.st[s] || (p.st[s] = {in: {}, done: false});
+    const [c, s] = d.sdone.split('|'), key = c + '|' + s, p = PR(c), st = p.st[s] || (p.st[s] = {in: {}, done: false});
+    clearTimeout(STAGE_COMPLETE_TIMERS.get(key)); STAGE_COMPLETE_TIMERS.delete(key);
     if(t.checked && stageMissingAnswers(c,s).length && !allowEarlierCompletion(c)){t.checked=false;updateStageCompletion(c,s);const control=t.closest('.stagecomplete');control.classList.remove('denied');void control.offsetWidth;control.classList.add('denied');setTimeout(()=>control.classList.remove('denied'),450);return;}
     st.done_without_answers=t.checked && stageMissingAnswers(c,s).length>0;
     st.done = t.checked; save();
@@ -2937,7 +2985,8 @@ document.addEventListener('change', async e => {
       if (stage) stage.classList.add('sdone');
       if (msg) msg.innerHTML = '<b>Stage completed</b><small>Nice work — progress saved</small>';
       try { if ('vibrate' in navigator) navigator.vibrate(12); } catch (_) {}
-      setTimeout(() => { if(t.isConnected && t.checked){rerenderCard(c); advanceCompletedStage(c,s); renderDrawer();} }, Math.max(560,celebration||0));
+      const delay = celebration ? Math.min(900, Math.max(560, celebration)) : 560;
+      STAGE_COMPLETE_TIMERS.set(key, setTimeout(() => { STAGE_COMPLETE_TIMERS.delete(key); if(C(c) && prog(c).st?.[s]?.done && document.getElementById('card-'+c)){rerenderCard(c); advanceCompletedStage(c,s); renderDrawer();} }, delay));
     } else { rerenderCard(c); renderDrawer(); }
     return;
   }
@@ -2953,6 +3002,7 @@ document.addEventListener('change', async e => {
     save(); render(); tripUndo(trip, before, 'Added to ' + trip.name); return;
   }
   if (t.id === 'planscope') {
+    dismissButtonConfirmation();
     UI.planScope = t.value.startsWith('trip:') ? {k: 'trip', id: t.value.slice(5)} : {k: ['inprog','unstarted'].includes(t.value) ? t.value : 'all'};
     UI.scope = {...UI.planScope}; UI.fieldCache = null;
     if (UI.planScope.k === 'trip') UI.planTrip = UI.planScope.id;
@@ -2970,7 +3020,7 @@ document.addEventListener('change', async e => {
 /* #import=<base64url JSON> opens the Sync tab with the data ready to import (for Shortcuts) */
 (function () {
   const m = location.hash.match(/^#import=(.+)$/); if (!m) return;
-  try { const b = m[1].replace(/-/g, '+').replace(/_/g, '/'); PENDING_IMPORT = new TextDecoder().decode(Uint8Array.from(atob(b), ch => ch.charCodeAt(0))); UI.tab = 'data'; } catch (e) {}
+  try { const raw = m[1].replace(/-/g, '+').replace(/_/g, '/'), b = raw.padEnd(Math.ceil(raw.length / 4) * 4, '='); PENDING_IMPORT = new TextDecoder().decode(Uint8Array.from(atob(b), ch => ch.charCodeAt(0))); UI.tab = 'data'; } catch (e) {}
   try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
 })();
 /* Portable saves: keep source facts and alternate progress rather than guessing which device is newer. */
@@ -3102,7 +3152,10 @@ function imageIssue(id, refs) {
 function offlineImageButtons() {
   return document.querySelectorAll('[data-act="offline-import"],[data-act="offline-all"],[data-act="image-audit"]');
 }
+let IMAGE_AUDIT_RUNNING = false;
 async function auditImages(download) {
+  if (IMAGE_AUDIT_RUNNING) return null;
+  IMAGE_AUDIT_RUNNING = true;
   const tasks = [...imageReferences(buildSave('all'))];
   const status = document.getElementById('offline-status'), details = document.getElementById('offline-details');
   const counts = {stored: 0, embedded: 0, temporary: 0, missing: 0};
@@ -3142,6 +3195,8 @@ async function auditImages(download) {
       }).join('')}</details>`;
     return counts;
   } finally {
+    IMAGE_AUDIT_RUNNING = false;
+    offlineImageButtons().forEach(button => button.disabled = false);
     buttons.forEach(button => button.disabled = false);
   }
 }
@@ -3154,7 +3209,7 @@ document.addEventListener('change', async e => {
     input.value = '';
     try {
       status.textContent = 'Reading image pack…';
-      const pack = JSON.parse(await readSaveFile(file));
+      const pack = safeJSONParse(await readSaveFile(file));
       if (pack?.format !== 'geocache-field-images') {
         status.textContent = 'Choose an image pack. Use the Import section below for a text save or a full backup.';
         return;
@@ -3168,6 +3223,7 @@ document.addEventListener('change', async e => {
     } catch (err) {
       status.textContent = 'Could not import image pack. ' + err.message;
     } finally {
+      offlineImageButtons().forEach(button => button.disabled = false);
       buttons.forEach(button => button.disabled = false);
     }
     return;
@@ -3263,6 +3319,7 @@ async function importImagePack(pack, onProgress) {
   // Validate the complete pack before writing any images.
   let items;try {items=pack.images.map(im=>{
     if(!im || typeof im.id!=='string' || !im.id || typeof im.data!=='string' || !/^data:image\//.test(im.data))throw Error('Invalid image entry');
+    safeImportId(im.id, 'image');
     const blob=dataURLToBlob(im.data);if(!blob)throw Error('Unreadable image');return {im,blob};
   });}catch(e){return {ok:false,msg:'Image pack could not be read: '+e.message};}
   DB.mediaArchive = DB.mediaArchive || [];
@@ -3273,21 +3330,28 @@ async function importImagePack(pack, onProgress) {
     archived.add(im.id);
   }
   let added=0,kept=0,alternates=0,temporary=0,checked=0;
-  const digest=async blob=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))).map(x=>x.toString(16).padStart(2,'0')).join('');
+  const bytesEqual=(a,b)=>a.length===b.length && a.every((v,i)=>v===b[i]);
+  const digest=async buf=>{
+    if(globalThis.crypto?.subtle)return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf))).map(x=>x.toString(16).padStart(2,'0')).join('');
+    const bytes=new Uint8Array(buf);let h1=0x811c9dc5,h2=0x811c9dc5;
+    for(let i=0;i<bytes.length;i++){h1=Math.imul(h1^bytes[i],0x01000193)>>>0;h2=Math.imul(h2^bytes[i]^(i&255),0x01000193)>>>0;}
+    return bytes.length.toString(16)+'-'+h1.toString(16).padStart(8,'0')+h2.toString(16).padStart(8,'0');
+  };
   for(const {im,blob} of items) {
     const meta={...im};delete meta.data;
     const old=await imgGet(im.id);
     if(old) {
-      const signature=await digest(blob);
-      if(await digest(old)!==signature) {
+      const [oldBuf,newBuf]=await Promise.all([old.arrayBuffer(),blob.arrayBuffer()]);
+      if(!bytesEqual(new Uint8Array(oldBuf),new Uint8Array(newBuf))) {
+        const signature=await digest(newBuf);
         meta.original_id=im.id;meta.id=im.id+'-alternative-'+signature.slice(0,16);
-        if(await imgPut(meta.id,blob))alternates++;else temporary++;
-      } else if(await imgGetStored(im.id))kept++;else if(await imgPut(im.id,blob))added++;else temporary++;
-    } else {if(await imgPut(im.id,blob))added++;else temporary++;}
+        if(await imgPut(meta.id,blob)){alternates++;IMAGE_ERRORS.delete(meta.id);}else temporary++;
+      } else if(await imgGetStored(im.id)){kept++;IMAGE_ERRORS.delete(im.id);}else if(await imgPut(im.id,blob)){added++;IMAGE_ERRORS.delete(im.id);}else temporary++;
+    } else {if(await imgPut(im.id,blob)){added++;IMAGE_ERRORS.delete(im.id);}else temporary++;}
     archive(meta);
     onProgress?.(++checked, items.length);
   }
-  for (const im of pack.missing || []) if (im?.id) archive(im);
+  for (const im of pack.missing || []) { if (im && typeof im.id === 'string' && im.id) { try { safeImportId(im.id, 'image'); archive(im); } catch (_) {} } }
   save();return {ok:true,msg:`Image pack imported: ${added} stored, ${kept} already available, ${alternates} differing versions retained separately.${temporary?' '+temporary+' images only in memory; export before closing.':''} Answers, lists and progress are unchanged.`};
 }
 async function readSaveFile(file) {
