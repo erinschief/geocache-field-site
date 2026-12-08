@@ -95,10 +95,6 @@ def run_flow(browser, origin, touch):
     assert page.evaluate("Math.abs(+document.querySelector('#map [data-code=GCONE] circle[stroke]').getAttribute('r') - 8 * +document.querySelector('#map').dataset.vbw/380)<1e-8")
     assert fit.evaluate("el=>getComputedStyle(el).color === getComputedStyle(document.querySelector('.nearbyrefresh')).color")
     click_marker(page, 'GCLOOSE', touch)
-    if touch:
-        page.evaluate("document.documentElement.dataset.theme='dark'")
-        page.screenshot(path='/tmp/geocache-overview-dark.png', full_page=True)
-        page.evaluate("document.documentElement.dataset.theme='light'")
     expect(page.locator('#t-plan')).to_have_class('on')
     expect(page.locator('#cap')).to_contain_text('Unlisted earth')
     expect(page.locator('#cap')).to_contain_text('GCLOOSE')
@@ -257,13 +253,15 @@ def run_flow(browser, origin, touch):
     expect(page.locator('#cap')).to_contain_text('Hill puzzle')
     expect(page.locator('#t-plan')).to_have_class('on')
     assert not errors, errors
-    page.screenshot(path=f'/tmp/geocache-plan-{"mobile" if touch else "desktop"}.png', full_page=True)
     context.close()
 
 
 def run_double_tap(browser, origin, touch):
     context = browser.new_context(viewport={'width':390 if touch else 1280,'height':844}, is_mobile=touch, has_touch=touch, reduced_motion='reduce')
+    context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(origin) else route.abort())
     page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
     page.goto(origin)
     page.evaluate('(data)=>localStorage.setItem("gfs2",JSON.stringify(data))', fixture())
     page.reload()
@@ -287,14 +285,17 @@ def run_double_tap(browser, origin, touch):
     expect(page.locator('#t-field')).to_have_class('on')
     expect(page.locator('#chips button')).to_have_count(2)
     expect(page.locator('#card-GCTWO')).to_be_in_viewport()
+    assert not errors, errors
     context.close()
 
 
 def run_edges(browser, origin):
     context = browser.new_context(reduced_motion='reduce')
+    context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(origin) else route.abort())
     page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
     page.goto(origin)
-    context.route('https://**/*',lambda route:route.abort())
     data = fixture()
     data['trips'] = []
     page.evaluate('(data)=>localStorage.setItem("gfs2",JSON.stringify(data))', data)
@@ -360,6 +361,7 @@ def run_edges(browser, origin):
     page.evaluate("DB.trips[0].codes=['GCMISSING'];renderPlan()")
     expect(page.locator('.mapwrap')).to_contain_text('None of these caches has coordinates')
     expect(page.locator('[data-plan-kind="in"][data-plan-code="GCMISSING"]')).to_have_count(1)
+    assert not errors, errors
     context.close()
 
 
