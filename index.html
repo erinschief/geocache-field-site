@@ -845,6 +845,7 @@ const MODEL_PROCESSING_GUIDE = {
     'Preserve full descriptions and source facts. Never invent missing cache details or coordinates.',
     'Create stable question ids and complete prompts with the location, object, action, subparts, examples, units and ambiguity-resolving details so the full description is rarely needed.',
     'Use question type image for required photo tasks. Its exported answer is: Photo will be attached to log!',
+    'Keep two areas separate: stages are the steps you solve to reach the final location (inputs, formulas, checkers); questions are only what must be answered/sent at the end (EarthCache or owner-verification questions, final photos). Never put the same item in both.',
     'Convert each Multi or Puzzle step into an interactive stage. Use descriptive input labels rather than Value of A, preserve formulas exactly, and mark the last calculated coordinates as the final location.',
     'Put each variable input on the stage where the observation is made. Earlier-stage variables are automatically available to later formulas; do not duplicate every input on the final stage.',
     'Associate waypoints with stable stage ids using waypoint.stage. Keep notes and unknown waypoint fields even if coordinates are unavailable; preserve raw observations, transformations, offset bases, checker results and stage progress.',
@@ -866,7 +867,7 @@ function buildSave(scope) {
   for(const im of media)imageIds.add(im.id);
   const payloads=all?DB.image_payloads||{}:Object.fromEntries(Object.entries(DB.image_payloads||{}).filter(([id])=>imageIds.has(id)));
   return {...(all?DB.envelope||{}:{}), media_archive: media, recovery, conflicts: all?DB.conflicts||[]:(DB.conflicts||[]).filter(c=>selected.has(c.code)), image_payloads: payloads, format: 'geocache-field-save', version: 2, exported: new Date().toISOString(),
-    schema: {questions: ['id', 'n', 'title', 'prompt', 'location', 'context', 'instructions', 'type', 'options', 'answerFields'], questionTypes: ['text', 'textarea', 'number', 'choice', 'confirmation', 'image'], stages: ['id', 'title', 'note', 'desc', 'inputs', 'choices', 'N', 'S', 'W', 'E', 'coords', 'offset', 'checks', 'manual_coords', 'owner_answers', 'finalDetails', 'checker'], stageInputs: ['id','l','L','kind','num','ph','transform'], waypoints: ['id','prefix','name','type','code','coords','lat','lon','note','stage'], progress: ['ans','notes','st','solved','use_saved_final'], stageProgress: ['in','done','base','original','solved'], cacheExtras: ['personal_note', 'links', 'images', 'hint', 'checker']},
+    schema: {questions: ['id', 'n', 'title', 'prompt', 'location', 'context', 'instructions', 'type', 'options', 'answerFields', 'final'], questionTypes: ['text', 'textarea', 'number', 'choice', 'confirmation', 'image'], stages: ['id', 'title', 'note', 'desc', 'inputs', 'choices', 'N', 'S', 'W', 'E', 'coords', 'offset', 'checks', 'manual_coords', 'owner_answers', 'finalDetails', 'checker'], stageInputs: ['id','l','L','kind','num','ph','transform'], waypoints: ['id','prefix','name','type','code','coords','lat','lon','note','stage'], progress: ['ans','notes','st','solved','use_saved_final'], stageProgress: ['in','done','base','original','solved'], cacheExtras: ['personal_note', 'links', 'images', 'hint', 'checker']},
     model_processing_guide: MODEL_PROCESSING_GUIDE,
     settings: {north: UI.north || 'true', decl: DECL(), mapProvider: UI.mapProvider || 'simple', apiKeys: {carto: UI.cartoKey || ''}},
     caches: codes.map(c => DB.caches[c]), trips: trips.map(t => ({id: t.id, name: t.name, emoji: t.emoji || '', codes: t.codes.filter(c => codes.includes(c))})), prog: p};
@@ -877,11 +878,19 @@ function downloadJSON(text, name) {
 }
 
 /* ---------- derived state ---------- */
-const qList = code => (C(code).questions || []);
-const needsAnswers = c => !isMetroTour(c.code) && (['Virtual', 'EarthCache'].includes(c.type) || (c.questions || []).length > 0 || ownerStageAnswers(c.code).length > 0);
+/* A cache has two separate answer areas: Stages (solve steps that lead to the final location) and Final questions
+   (owner / EarthCache questions answered at the end). Questions that merely duplicate stage inputs are hidden. */
+function solveStages(c){return (c?.stages||[]).filter(s=>!isOwnerAnswerStage(c,s));}
+function isFinalQuestion(c,q){
+  if(q.final===true||q.stage_input===false)return true;
+  if(q.final===false||q.stage_input===true)return false;
+  return !solveStages(c).some(s=>(s.inputs||[]).length);
+}
+function qList(code){const c=C(code);return (c?.questions||[]).filter(q=>isFinalQuestion(c,q));}
+const needsAnswers = c => !isMetroTour(c.code) && (['Virtual', 'EarthCache'].includes(c.type) || qList(c.code).length > 0 || ownerStageAnswers(c.code).length > 0);
 function answerFilled(q, v) { if (q.type === 'image') return v === 'Photo will be attached to log!' || (C(q._code || '')?.images || []).some(im => im.qid === q.id); if (typeof v === 'object' && v) { const fields = q.answerFields || []; return fields.length ? fields.every(f => String(v[f.id] ?? '').trim().length > 0) : Object.values(v).some(x => String(x ?? '').trim()); } return String(v ?? '').trim().length > 0; }
 function answered(code) { if(isMetroTour(code))return metroCount(); const a = prog(code).ans || {}; return qList(code).filter(q => { q._code = code; const yes = answerFilled(q, a[q.id]); delete q._code; return yes; }).length; }
-function stageDone(code) { if(isMetroTour(code))return metroCount(); const st = prog(code).st || {}; return (C(code).stages || []).filter(s => (st[s.id] || {}).done).length; }
+function stageDone(code) { if(isMetroTour(code))return metroCount(); const st = prog(code).st || {}; return solveStages(C(code)).filter(s => (st[s.id] || {}).done).length; }
 function scrapedFinal(code){
  const c=C(code),p=prog(code),value=c?.corrected_coords||c?.extra?.corrected_coords||(c?.extra?.coords_corrected?c.coords:'');
  const source=parseLoc(value),saved=parseLoc(p.solved);
@@ -2197,7 +2206,7 @@ function prepareOwnerReporting(c){
 function ownerStageFormHTML(code){
  const stages=(C(code).stages||[]).filter(stage=>isOwnerAnswerStage(C(code),stage));
  if(!stages.length)return '';
- return `<section class="owner-verification"><h3>Verification questions for the owner</h3><p class="note">Fill these at the final location, then use Copy answers and send the message to the cache owner.</p>${stages.map(stage=>(stage.inputs||[]).map((def,j)=>`<label class="slab">${esc(def.l)}<textarea class="ans" rows="2" data-sin="${code}|${stage.id}|${j}" placeholder="${esc(expectedInputPlaceholder(def))}">${esc(prog(code).st?.[stage.id]?.in?.[j]??'')}</textarea></label>`).join('')).join('')}</section>`;
+ return `<section class="owner-verification">${stages.map(stage=>(stage.inputs||[]).map((def,j)=>`<label class="slab">${esc(def.l)}<textarea class="ans" rows="2" data-sin="${code}|${stage.id}|${j}" placeholder="${esc(expectedInputPlaceholder(def))}">${esc(prog(code).st?.[stage.id]?.in?.[j]??'')}</textarea></label>`).join('')).join('')}</section>`;
 }
 function ownerStageAnswers(code) {
   const c=C(code);return (c?.stages||[]).filter(stage=>isOwnerAnswerStage(c,stage)).flatMap(stage=>(stage.inputs||[]).map((def,i)=>({label:def.l,value:String(prog(code).st?.[stage.id]?.in?.[i]??'').trim()})));
@@ -2241,9 +2250,9 @@ function taskHTML(code, q, i) {
 function questionsHTML(code) {
   if(isMetroTour(code))return "";
   const qs = qList(code);
-  if(!qs.length && ownerStageAnswers(code).length)return '';
+  const owner=ownerStageAnswers(code);
   if (!needsAnswers(C(code)) && !qs.length) return '';
-  return `<div class="qh">Questions to answer (${qs.length})</div><div id="tasks-${code}">${qs.map((q, i) => taskHTML(code, q, i)).join('') || '<div class="note">No questions yet — add them below, or import them.</div>'}</div>
+  return `<div class="qh">Final questions (${qs.length+owner.length})</div>${(C(code).stages||[]).length?'<p class="note">Answer these at the final location, then use Copy answers to send them to the cache owner.</p>':''}${ownerStageFormHTML(code)}<div id="tasks-${code}">${qs.map((q, i) => taskHTML(code, q, i)).join('') || (owner.length?'':'<div class="note">No questions yet — add them below, or import them.</div>')}</div>
     <button class="btn sm" data-act="addq" data-code="${code}">+ Add question</button>`;
 }
 function hintLinksHTML(code) {
@@ -2314,7 +2323,7 @@ function finalFacts(c){
 }
 function finalContainerHTML(code){
  if(isMetroTour(code))return '';
- const c=C(code);if(!(c.stages||[]).length || !(c.stages||[]).every(stage=>prog(code).st?.[stage.id]?.done))return '';const destination=finalDestination(code);
+ const c=C(code);if(!solveStages(c).length || !solveStages(c).every(stage=>prog(code).st?.[stage.id]?.done))return '';const destination=finalDestination(code);
  const unique=Object.hasOwn(prog(code),'final_details_override')?[prog(code).final_details_override].filter(Boolean):finalFacts(c);
  const hint=Object.hasOwn(prog(code),'final_hint_override')?prog(code).final_hint_override:c.hint && !/^none$/i.test(c.hint.trim())?c.hint:'';
  const size=c.size&&!/^(?:none|not chosen|unknown)$/i.test(c.size)?c.size:'';
@@ -2345,10 +2354,11 @@ function stagesHTML(code) {
   const c = C(code), stages = c.stages || [];
   if (!stages.length && c.type !== 'Multi') return '';
   const p = prog(code), focused=stages.findIndex(s=>s.id===p.focus_stage), cur = focused>=0?focused:stages.findIndex(s => !((p.st || {})[s.id] || {}).done);
-  return `<div class="qh">Stages (${stageDone(code)}/${stages.length})</div>
+  const shown=solveStages(c);
+  return `<div class="qh">Stages (${stageDone(code)}/${shown.length})</div>
 
     ${c.auto_stages && stages.length ? `<div class="warnbox">Stages were detected automatically from the description — check them against the listing. <button class="btn sm" data-act="edit-stages" data-code="${code}">Review</button> <button class="btn sm" data-act="stages-ok" data-code="${code}">Looks right</button></div>` : ''}
-    ${stages.length ? stages.map((s, i) => stageHTML(code, s, i, cur)).join('') : '<div class="note">No stages yet. Use ⋯ → Edit stages to add them (title, inputs, N/W formulas or fixed coordinates).</div>'}
+    ${shown.length ? stages.map((s, i) => solveStages(c).includes(s) ? stageHTML(code, s, i, cur) : '').join('') : '<div class="note">No stages yet. Use ⋯ → Edit stages to add them (title, inputs, N/W formulas or fixed coordinates).</div>'}
     <div id="final-section-${code}" class="final-section">${finalContainerHTML(code)}</div>
     ${notesHTML(code, 'Scratch notes, values found, ideas…', 'Personal notes')}`;
 }
@@ -2436,7 +2446,7 @@ function renderCardHTML(code, i) {
       ${fillHTML(c)}${UI.scope.k !== 'trip' || UI.fieldCache ? `<div class="note" data-distance="${code}">${esc(distanceText(code))}</div>` : ''}${photoBadge(c)}
       ${(c.policy || []).map(x => `<div class="policy">${esc(x)}</div>`).join('')}
       ${c.description ? `<details><summary>Full description</summary><div class="desc">${linkify(c.description)}</div></details>` : ''}
-      ${metroEntryHTML(code)}${savedFinalHTML(code)}${ownerStageFormHTML(code)}${hintLinksHTML(code)}${waypointsHTML(code)}${imagesHTML(code)}${stagesHTML(code)}${puzzleHTML(code)}${questionsHTML(code)}
+      ${metroEntryHTML(code)}${savedFinalHTML(code)}${hintLinksHTML(code)}${waypointsHTML(code)}${imagesHTML(code)}${stagesHTML(code)}${puzzleHTML(code)}${questionsHTML(code)}
       ${actionsHTML(code)}
       ${needsAnswers(c) ? `<details><summary>Message preview</summary><pre class="prev" id="prev-${code}">${esc(buildMsg(code))}</pre></details>` : ''}
       ${c.logging ? `<details><summary>Logging requirements (original text)</summary><div class="req">${linkify(c.logging)}</div></details>` : ''}
@@ -2594,7 +2604,7 @@ const FIELD_GUIDE = [
   ['type', 'Traditional · Multi · Puzzle (Mystery) · EarthCache · Virtual · Letterbox Hybrid · Wherigo · Event · Webcam · Adventure Lab. Multi and Puzzle caches get stages detected automatically from the description.'],
   ['description', 'The full listing text. Keep it unchanged; the app shows it and mines it for formulas.'],
   ['coords', 'Posted coordinates as printed, e.g. N 38° 53.103 W 077° 02.175 (or 38.8850, -77.0363). Without them the cache isn’t on the map.'],
-  ['questions', 'Strings or rich objects with stable id, n, title, prompt, location, context, type, options and answerFields. Types: text, textarea, number, choice, confirmation or image. Image tasks export “Photo will be attached to log!”.'],
+  ['questions', 'Final questions only: what you answer and send at the end (EarthCache, owner-verification, final photo). Puzzle/multi steps that build coordinates belong in stages instead. Strings or rich objects with stable id, n, title, prompt, location, context, type, options and answerFields. Types: text, textarea, number, choice, confirmation or image. Image tasks export “Photo will be attached to log!”.'],
   ['photo', 'required · optional · none · unknown (default). With photo_note quoting the listing.'],
   ['stages', 'Multi and puzzle steps: descriptive letter inputs, free-text observations, choices, N/W formulas, fixed coordinates, finalDetails and stage-specific checker links. Input labels are editable in the field.'],
   ['waypoints', 'The listing’s Additional Waypoints: prefix, name, type, coords, note. Matched to stages by number or name.'],
@@ -2616,12 +2626,12 @@ description: the FULL listing text, unchanged, line breaks as \n. Do not summari
 hint: the hint text, if shown
 photo: "required" only if logging requires posting a photo; "optional" if encouraged but not required; "none" if the listing says nothing; "unknown" if you can't tell. photo_note: the sentence that says so.
 policy: array of sentences about log deletion, waiting for a reply, or not posting answers in the log
-questions: array of rich question objects. Preserve every useful detail so the finder rarely needs to reopen the full description: {"id": a stable descriptive id, "n": the listing number, "title": a short heading, "prompt": the complete question or task, "location": where to stand/look, "context": helpful listing details, "type": "text"|"textarea"|"number"|"choice"|"confirmation"|"image"}. Keep all subparts, examples and location references. If a question needs several separate answers, add "answerFields": [{"id":"depth","label":"Measured depth","type":"number","unit":"in"}]. If answer choices are listed, add "options". Include photo tasks with type "image"; the app opens the camera and exports “Photo will be attached to log!”. Exclude only rules, spoiler warnings and instructions about how to send.
+questions: ONLY the questions answered and sent at the very end (EarthCache/Virtual questions, owner-verification questions, required photos), shown in a bottom \"Final questions\" section. Do NOT list values that feed a coordinate formula or puzzle step here; those are stage inputs. A Multi/Puzzle with no end questions has an empty or omitted questions array. Each is a rich question object. Preserve every useful detail so the finder rarely needs to reopen the full description: {"id": a stable descriptive id, "n": the listing number, "title": a short heading, "prompt": the complete question or task, "location": where to stand/look, "context": helpful listing details, "type": "text"|"textarea"|"number"|"choice"|"confirmation"|"image"}. Keep all subparts, examples and location references. If a question needs several separate answers, add "answerFields": [{"id":"depth","label":"Measured depth","type":"number","unit":"in"}]. If answer choices are listed, add "options". Include photo tasks with type "image"; the app opens the camera and exports “Photo will be attached to log!”. Exclude only rules, spoiler warnings and instructions about how to send.
 personal_note: the user's private premium per-cache note, if present
 links: [{"text": "...", "url": "..."}] for links in the listing (maps, PDFs, checkers)
 checker: [{"label": "GeoChecker", "url": "..."}] for GeoChecker or Certitude links
 waypoints: [{"prefix": "S1", "name": "...", "type": "...", "coords": "N ... W ...", "note": "..."}] from the "Additional Waypoints" list
-stages: for Multi caches and Puzzles that need math (see below)
+stages: the solve steps for Multi caches and Puzzles that lead up to the final location (see below). Letters/values that build coordinates go here as inputs, never in questions
 
 STAGES
 A stage is one step: you gather information, do some math, and get the next location.
