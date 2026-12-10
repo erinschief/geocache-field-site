@@ -365,6 +365,78 @@ def run_edges(browser, origin):
     context.close()
 
 
+def run_location_dot(browser, origin):
+    context = browser.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+    page = context.new_page()
+    page.set_default_timeout(8000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(origin) else route.abort())
+    # Mock navigator.geolocation with controllable one-shot responses.
+    page.add_init_script("""
+      window.__geoCalls = 0;
+      window.__geoMode = {ok: true, lat: 38.895, lon: -77.035};
+      const mockGeo = {
+        getCurrentPosition(ok, err) {
+          window.__geoCalls++;
+          const m = window.__geoMode;
+          if (m.ok) ok({coords: {latitude: m.lat, longitude: m.lon, accuracy: 18}});
+          else err({code: m.code || 2, message: 'mock error'});
+        },
+        watchPosition() { return 1; },
+        clearWatch() {}
+      };
+      Object.defineProperty(navigator, 'geolocation', {value: mockGeo, configurable: true});
+    """)
+    page.goto(origin)
+    page.evaluate('(data)=>localStorage.setItem("gfs2",JSON.stringify(data))', fixture())
+    page.reload()
+
+    # In-bounds location renders tight static dot with no animation, no coords text, and no error note.
+    loc = page.locator('#map [data-map-location="true"]')
+    expect(loc).to_have_count(1)
+    expect(loc).to_have_attribute('pointer-events', 'none')
+    expect(loc.locator('animate, animateTransform, animateMotion')).to_have_count(0)
+    assert loc.evaluate("el => getComputedStyle(el).animationName === 'none'")
+    expect(page.locator('#map-loc-err')).to_be_hidden()
+    assert '38.895' not in page.locator('#cap').inner_text()
+    expect(page.locator('.legend .loc-legend')).to_contain_text('You')
+    vb_in = page.locator('#map').get_attribute('viewBox')
+    calls_after_load = page.evaluate('window.__geoCalls')
+    assert calls_after_load == 1
+
+    # Out-of-bounds location is not rendered and does not change map framing.
+    page.evaluate('window.__geoMode = {ok: true, lat: 47.609, lon: -122.342}')
+    page.locator('#t-field').click()
+    page.locator('#t-plan').click()
+    expect(page.locator('#map [data-map-location="true"]')).to_have_count(0)
+    expect(page.locator('#map-loc-err')).to_be_hidden()
+    assert page.locator('#map').get_attribute('viewBox') == vb_in
+    assert page.evaluate('window.__geoCalls') == 2
+
+    # Denied location shows error under the map.
+    page.evaluate('window.__geoMode = {ok: false, code: 1}')
+    page.locator('#t-field').click()
+    page.locator('#t-plan').click()
+    expect(page.locator('#map-loc-err')).to_be_visible()
+    expect(page.locator('#map-loc-err')).to_contain_text('Location access denied')
+
+    # Unavailable location shows unavailable error; recovery clears error and shows dot.
+    page.evaluate('window.__geoMode = {ok: false, code: 2}')
+    page.locator('#t-field').click()
+    page.locator('#t-plan').click()
+    expect(page.locator('#map-loc-err')).to_be_visible()
+    expect(page.locator('#map-loc-err')).to_contain_text('Location unavailable')
+
+    page.evaluate('window.__geoMode = {ok: true, lat: 38.905, lon: -77.04}')
+    page.locator('#t-field').click()
+    page.locator('#t-plan').click()
+    expect(page.locator('#map [data-map-location="true"]')).to_have_count(1)
+    expect(page.locator('#map-loc-err')).to_be_hidden()
+    assert not errors, errors
+    context.close()
+
+
 if __name__ == '__main__':
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(QuietServer, directory=str(ROOT)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -378,6 +450,8 @@ if __name__ == '__main__':
                 print(f'{"Mobile" if touch else "Desktop"} map and field flow passed')
             run_edges(browser, origin)
             print('Empty, completed-only, no-list and missing-coordinate cases passed')
+            run_location_dot(browser, origin)
+            print('Static map location dot cases passed')
             browser.close()
     finally:
         server.shutdown()

@@ -8,10 +8,10 @@
 <style>
 
 :root{--bg:#eef3ee;--card:#fff;--text:#1b1f24;--muted:#627067;--line:#d8e2d8;--accent:#0e8a4e;--accent-t:#fff;--topo:rgba(14,138,78,.13);
---virt:#2f7dd1;--earth:#2f9e5b;--warn:#b54708;--warnbg:#fff4e5;--ok:#1a7f45;--land:#eef0e8;--water:#bcd8ee;--park:#d3e6c8;--road:#ffffff;--roadline:#cfd2c8;
+--virt:#2f7dd1;--earth:#2f9e5b;--warn:#b54708;--warnbg:#fff4e5;--ok:#1a7f45;--land:#eef0e8;--water:#bcd8ee;--park:#d3e6c8;--road:#ffffff;--roadline:#cfd2c8;--loc:#1a73e8;--loc-halo:rgba(26,115,232,.14);--loc-halo-line:rgba(26,115,232,.34);
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0c130f;--card:#141c17;--text:#e6ece8;--muted:#9aaa9f;--line:#25332a;--accent:#45c98a;--accent-t:#04140b;--topo:rgba(69,201,138,.1);--virt:#5aa2ee;--earth:#4cc07f;--warn:#f5a54a;--warnbg:#2a2113;--ok:#4cc07f;--land:#171b17;--water:#14283b;--park:#1a2b1c;--road:#2c3138;--roadline:#3a4048}}
-:root[data-theme="dark"]{--bg:#0c130f;--card:#141c17;--text:#e6ece8;--muted:#9aaa9f;--line:#25332a;--accent:#45c98a;--accent-t:#04140b;--topo:rgba(69,201,138,.1);--virt:#5aa2ee;--earth:#4cc07f;--warn:#f5a54a;--warnbg:#2a2113;--ok:#4cc07f;--land:#171b17;--water:#14283b;--park:#1a2b1c;--road:#2c3138;--roadline:#3a4048}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0c130f;--card:#141c17;--text:#e6ece8;--muted:#9aaa9f;--line:#25332a;--accent:#45c98a;--accent-t:#04140b;--topo:rgba(69,201,138,.1);--virt:#5aa2ee;--earth:#4cc07f;--warn:#f5a54a;--warnbg:#2a2113;--ok:#4cc07f;--land:#171b17;--water:#14283b;--park:#1a2b1c;--road:#2c3138;--roadline:#3a4048;--loc:#3b8ef3;--loc-halo:rgba(77,163,255,.18);--loc-halo-line:rgba(77,163,255,.42)}}
+:root[data-theme="dark"]{--bg:#0c130f;--card:#141c17;--text:#e6ece8;--muted:#9aaa9f;--line:#25332a;--accent:#45c98a;--accent-t:#04140b;--topo:rgba(69,201,138,.1);--virt:#5aa2ee;--earth:#4cc07f;--warn:#f5a54a;--warnbg:#2a2113;--ok:#4cc07f;--land:#171b17;--water:#14283b;--park:#1a2b1c;--road:#2c3138;--roadline:#3a4048;--loc:#3b8ef3;--loc-halo:rgba(77,163,255,.18);--loc-halo-line:rgba(77,163,255,.42)}
 html{scroll-padding-top:calc(env(safe-area-inset-top,0px) + 96px)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%}
@@ -181,7 +181,9 @@ header{border-bottom:2px solid color-mix(in srgb,var(--accent) 60%,var(--line))}
 .dtext{width:100%;font:12px/1.4 ui-monospace,Menlo,monospace;margin:8px 0;white-space:pre;overflow:auto}
 #impmsg.err{color:#d14343}#impmsg.okm{color:var(--ok)}
 input[type=file]{font-size:14px;margin:6px 0;max-width:100%}
-.legend{font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap}
+.legend{font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.loc-legend{display:inline-flex;align-items:center;gap:5px}.loc-dot-swatch{width:11px;height:11px;border-radius:50%;background:var(--loc);border:2px solid #fff;box-shadow:0 0 0 1px var(--loc-halo-line);display:inline-block;flex-shrink:0}
+#map-loc-err[hidden]{display:none}
 /* ===== v2 additions ===== */
 .card{border-left-color:var(--tc,var(--accent))}
 .card .num{background:var(--tc,var(--accent))}
@@ -1982,6 +1984,46 @@ const mercX = (lon, z) => (lon + 180) / 360 * WORLD(z);
 const mercY = (lat, z) => { const s = Math.sin(Math.max(-85, Math.min(85, lat)) * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * WORLD(z); };
 let MAPTAP = null;
 let PLANFOCUS = null, PLANMISSING = 0, PLANZOOM = 0, PLANPAN = {x: 0, y: 0}, MAPMOVED = false;
+const MAP_LOC = {pos: null, error: '', seq: 0};
+function mapLocationSVG(x0, y0, vbw, vbh, z) {
+  if (!MAP_LOC.pos) return '';
+  const ux = mercX(MAP_LOC.pos.lon, z), uy = mercY(MAP_LOC.pos.lat, z);
+  if (ux < x0 || ux > x0 + vbw || uy < y0 || uy > y0 + vbh) return '';
+  const k = vbw / 380;
+  return `<g data-map-location="true" pointer-events="none" aria-label="Your location"><title>Your location</title>`
+    + `<defs><filter id="map-loc-shadow" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="${1 * k}" stdDeviation="${1.6 * k}" flood-color="#0f172a" flood-opacity="0.35"/></filter></defs>`
+    + `<circle data-map-location-halo="true" cx="${ux}" cy="${uy}" r="${18 * k}" fill="var(--loc-halo)" stroke="var(--loc-halo-line)" stroke-width="${1 * k}"/>`
+    + `<circle data-map-location-core="true" cx="${ux}" cy="${uy}" r="${5.5 * k}" fill="var(--loc)" stroke="#fff" stroke-width="${2.4 * k}" filter="url(#map-loc-shadow)"/>`
+    + `</g>`;
+}
+function updateMapLocationUI() {
+  const errEl = document.getElementById('map-loc-err');
+  if (errEl) { errEl.textContent = MAP_LOC.error; errEl.hidden = !MAP_LOC.error; }
+  const svg = document.getElementById('map');
+  if (!svg) return;
+  svg.querySelectorAll('[data-map-location]').forEach(el => el.remove());
+  const vb = (svg.getAttribute('viewBox') || '').split(/\s+/).map(Number);
+  if (vb.length !== 4 || vb.some(Number.isNaN)) return;
+  const markup = mapLocationSVG(vb[0], vb[1], vb[2], vb[3], +svg.dataset.z);
+  if (markup) svg.insertAdjacentHTML('beforeend', markup);
+}
+function refreshMapLocation() {
+  const seq = ++MAP_LOC.seq;
+  if (!navigator.geolocation) { MAP_LOC.error = 'Location is unavailable.'; if (UI.tab === 'plan') updateMapLocationUI(); return; }
+  if (!window.isSecureContext) { MAP_LOC.error = 'Location requires HTTPS or localhost.'; if (UI.tab === 'plan') updateMapLocationUI(); return; }
+  navigator.geolocation.getCurrentPosition(p => {
+    if (seq !== MAP_LOC.seq) return;
+    MAP_LOC.pos = {lat: p.coords.latitude, lon: p.coords.longitude};
+    MAP_LOC.error = '';
+    if (UI.tab === 'plan') updateMapLocationUI();
+  }, e => {
+    if (seq !== MAP_LOC.seq) return;
+    MAP_LOC.error = e.code === 1
+      ? 'Location access denied. Allow location in browser settings to show your position on the map.'
+      : 'Location unavailable.';
+    if (UI.tab === 'plan') updateMapLocationUI();
+  }, {enableHighAccuracy: true, maximumAge: 15000, timeout: 15000});
+}
 function mapSVG() {
   const mode = planMode(), t = mode.list || null, prov = mapProv(), codes = planCodes();
   const order = t ? t.codes : [];                       // numbering on the map
@@ -2034,6 +2076,7 @@ function mapSVG() {
     if (prog(c.code).logged) s += `<g data-map-complete="true" aria-hidden="true"><circle cx="${x+7*k}" cy="${y+7*k}" r="${5.5*k}" fill="var(--ok)"/><path d="M${x+4.5*k} ${y+7*k} l${1.7*k} ${1.8*k} l${3.4*k} ${-3.8*k}" fill="none" stroke="#fff" stroke-width="${1.5*k}" stroke-linecap="round" stroke-linejoin="round"/></g>`;
     s += `</g>`;
   });
+  s += mapLocationSVG(x0, y0, vbw, vbh, z);
   return s + '</svg>';
 }
 let MAP_MOVE_TIMER = null, MAP_WHEEL_TIMER = null, MAP_TILE_TIMER = null;
@@ -2173,8 +2216,9 @@ function renderPlan() {
       <button class="btn viewcache" data-act="view-cache" data-code="${f.code}">View cache details</button>
       <div class="btns">${t ? `<button class="btn sm" data-act="mapfirst" data-code="${f.code}">Move to top of list</button>` : `<select id="map-list-picker" class="maplistpicker" aria-label="Add to list" data-map-add="${f.code}" ${!DB.trips.length ? 'disabled' : ''}><option value="">Add to list${!DB.trips.length ? ' — create a list first' : ''}</option>${DB.trips.map(x => `<option value="${esc(x.id)}" ${x.codes.includes(f.code) ? 'disabled' : ''}>${esc(listTitle(x))}${x.codes.includes(f.code) ? ' (already added)' : ''}</option>`).join('')}</select>`}<button class="btn sm danger" data-act="remove-plan-cache" data-code="${f.code}">Remove saved cache</button></div>
       </div>` : ''}
-      <div class="note" id="tilenote" style="margin:4px 0 0">${PLANMISSING ? `${PLANMISSING} cache${PLANMISSING > 1 ? 's have' : ' has'} no coordinates, so ${PLANMISSING > 1 ? 'they aren’t' : 'it isn’t'} on the map (listed below). ` : ''}</div></div>
-    <div class="legend"><span>● other</span><span>■ EarthCache</span><span>◆ Multi</span>${!t ? '<span>Left half filled: in progress</span><span>List icon: saved to a list</span>' : ''}</div>
+      <div class="note" id="tilenote" style="margin:4px 0 0">${PLANMISSING ? `${PLANMISSING} cache${PLANMISSING > 1 ? 's have' : ' has'} no coordinates, so ${PLANMISSING > 1 ? 'they aren’t' : 'it isn’t'} on the map (listed below). ` : ''}</div>
+      <div class="note" id="map-loc-err" style="margin:4px 0 0"${MAP_LOC.error ? '' : ' hidden'}>${esc(MAP_LOC.error)}</div></div>
+    <div class="legend"><span class="loc-legend"><span class="loc-dot-swatch" aria-hidden="true"></span>You</span><span>● other</span><span>■ EarthCache</span><span>◆ Multi</span>${!t ? '<span>Left half filled: in progress</span><span>List icon: saved to a list</span>' : ''}</div>
     <div class="mapset"><label>Map<select id="mapprov">${Object.entries(MAPS).map(([k, v]) => `<option value="${k}" ${UI.mapProvider === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
       ${prov.key ? `<label>API key<input type="text" id="cartokey" placeholder="paste your CARTO key" value="${esc(UI.cartoKey || '')}"></label><div class="note">Free, no account: <a href="https://carto.com/basemaps/apikey/" target="_blank" rel="noopener">carto.com/basemaps/apikey</a>. ${UI.cartoKey ? '' : 'Without a key the map stays blank.'}</div>` : ''}</div>
   </div>
@@ -2773,7 +2817,7 @@ document.addEventListener('click', async e => {
   if (!el) return;
   const act = el.dataset.act, code = el.dataset.code, g = id => document.getElementById(id);
   if (act === 'drawer') { DRAWER = !DRAWER; renderDrawer(); return; }
-  if (act === 'tab') { UI.tab = el.dataset.tab; DRAWER = false; save(); render(); window.scrollTo(0, 0); return; }
+  if (act === 'tab') { UI.tab = el.dataset.tab; DRAWER = false; save(); render(); if (UI.tab === 'plan') refreshMapLocation(); window.scrollTo(0, 0); return; }
   if (act === 'scope') { UI.fieldCache = null; UI.scope = {k: el.dataset.k, id: el.dataset.id || null}; if (el.dataset.k === 'trip') UI.planTrip = el.dataset.id; if (el.dataset.go) UI.tab = 'field'; DRAWER = false; save(); render(); window.scrollTo(0, 0); return; }
   if (act === 'jump') { const n = g('card-' + code); if (n && n.scrollIntoView) n.scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
   if (act === 'newtrip') { DRAWER = false; renderDrawer(); tripModal(''); return; }
@@ -4097,8 +4141,11 @@ if(migratedStages)save();
 const repaintMapTheme=()=>{if(UI.tab==='plan')renderPlan();};
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',repaintMapTheme);
 new MutationObserver(repaintMapTheme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&UI.tab==='plan')refreshMapLocation();});
+window.addEventListener('pageshow',e=>{if(e.persisted&&UI.tab==='plan')refreshMapLocation();});
 render();
 requestNearbyLocation();
+if(UI.tab==='plan')refreshMapLocation();
 
 </script>
 </body>
