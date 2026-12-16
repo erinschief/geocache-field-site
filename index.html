@@ -444,7 +444,46 @@ function flushSave() { if (saveTimer != null) save(); }
 addEventListener('pagehide', flushSave);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
 document.addEventListener('focusout', flushSave);
-const save = () => { clearTimeout(saveTimer); saveTimer = null; try { localStorage.setItem(KEY, JSON.stringify(DB)); STORAGE_ERROR = ''; document.getElementById('storage-warning')?.remove(); return true; } catch (e) {
+/* IndexedDB copy of the library. localStorage is capped (~5 MB, less on iOS Safari) and a large
+   library plus the import-undo snapshot can overflow it, so every save is mirrored to IndexedDB,
+   which has a far larger quota. On load the newest copy (by _t) wins. */
+const DBSTORE = {pending: null, busy: false, ok: true};
+function dbOpen() {
+  return new Promise((res, rej) => { try { const r = indexedDB.open('gfs2-db', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } });
+}
+async function dbMirror(json) {
+  DBSTORE.pending = json; if (DBSTORE.busy) return; DBSTORE.busy = true;
+  try {
+    while (DBSTORE.pending != null) {
+      const j = DBSTORE.pending; DBSTORE.pending = null;
+      const db = await dbOpen();
+      await new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(j, KEY); tx.oncomplete = res; tx.onerror = tx.onabort = () => rej(tx.error || Error('abort')); });
+      db.close(); DBSTORE.ok = true;
+    }
+  } catch (e) { DBSTORE.ok = false; }
+  DBSTORE.busy = false;
+  if (!DBSTORE.ok && STORAGE_ERROR_LS) showStorageWarning();
+}
+async function dbRead() { const db = await dbOpen(); try { return await new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(KEY); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); } finally { db.close(); } }
+let STORAGE_ERROR_LS = false;
+function showStorageWarning() {
+  STORAGE_ERROR = 'Changes are only in memory: browser storage is unavailable or full. Export everything now to keep your work.';
+  let n = document.getElementById('storage-warning'); if (!n) { n = document.createElement('div'); n.id = 'storage-warning'; n.className = 'warnbox'; n.setAttribute('role', 'alert'); document.body.prepend(n); } n.textContent = STORAGE_ERROR;
+}
+async function loadFromIndexedDB() {
+  try {
+    if (!globalThis.indexedDB) return;
+    try { navigator.storage?.persist?.(); } catch (e) {}
+    const raw = await dbRead(), r = raw && JSON.parse(raw);
+    if (r && r.v === 2 && (r._t || 0) > (DB._t || 0)) { const f = freshDB(); for (const k of Object.keys(UI)) delete UI[k]; DB = Object.assign(f, r); Object.assign(UI, freshDB().ui, r.ui || {}); DB.ui = UI; render(); }
+    else if (!r || (r._t || 0) < (DB._t || 0) || (!r._t && Object.keys(DB.caches).length)) { if (Object.keys(DB.caches).length) dbMirror(JSON.stringify(DB)); }
+  } catch (e) {}
+}
+const save = () => { clearTimeout(saveTimer); saveTimer = null; DB._t = Date.now(); let json = JSON.stringify(DB), lsOk = false;
+  try { localStorage.setItem(KEY, json); lsOk = true; } catch (e) { try { localStorage.removeItem(UNDO_KEY); localStorage.setItem(KEY, json); lsOk = true; } catch (e2) {} }
+  STORAGE_ERROR_LS = !lsOk; if (globalThis.indexedDB) dbMirror(json);
+  if (lsOk || (globalThis.indexedDB && DBSTORE.ok)) { STORAGE_ERROR = ''; document.getElementById('storage-warning')?.remove(); return true; }
+  try { throw 0; } catch (e) {
   STORAGE_ERROR = 'Changes are only in memory: browser storage is unavailable or full. Export everything now to keep your work.';
   let n = document.getElementById('storage-warning'); if (!n) { n = document.createElement('div'); n.id = 'storage-warning'; n.className = 'warnbox'; n.setAttribute('role', 'alert'); document.body.prepend(n); } n.textContent = STORAGE_ERROR; return false;
 } };
@@ -1865,6 +1904,9 @@ function bindViewer() {
   });
   const finish = e => {
     if (!points.delete(e.pointerId)) return;
+    if (dz && dz.id === e.pointerId) { if (dz.moved) DZ_UNTIL = performance.now()+500; dz = null; }
+    else if (e.type === 'pointerup' && e.pointerType === 'touch' && tapDown && !changed && !points.size && performance.now()-tapDown.t < 300) LASTTAP = tapDown;
+    tapDown = null;
     pinchDistance = 0;
     if (press?.id !== e.pointerId) return;
     const [x, y] = pos(e), dx = x - press.x, dy = y - press.y;
@@ -2079,10 +2121,11 @@ function mapSVG() {
   s += mapLocationSVG(x0, y0, vbw, vbh, z);
   return s + '</svg>';
 }
+let LASTTAP = null, DZ_UNTIL = 0;
 let MAP_MOVE_TIMER = null, MAP_WHEEL_TIMER = null, MAP_TILE_TIMER = null;
 function bindMapGestures() {
   const svg = document.getElementById('map'); if (!svg) return;
-  const points = new Map(); let baseline = null, changed = false;
+  const points = new Map(); let baseline = null, changed = false, dz = null, tapDown = null;
   const view = () => svg.getAttribute('viewBox').split(/\s+/).map(Number);
   const world = (p, matrix) => new DOMPoint(p.x, p.y).matrixTransform(matrix);
   const middle = ps => ({x: ps.reduce((a,p) => a+p.x,0)/ps.length, y: ps.reduce((a,p) => a+p.y,0)/ps.length});
@@ -2111,7 +2154,12 @@ function bindMapGestures() {
     if (e.button !== 0 || points.size >= 2) return;
     if (!points.size) { clearTimeout(MAP_MOVE_TIMER); MAPMOVED = false; changed = false; }
     if (!e.target.closest('[data-act="mapmark"]')) MAPTAP = null;
+    // Double-tap-and-hold: a second touch landing near the first tap arms one-finger zoom.
+    const t = performance.now(), lt = LASTTAP;
+    dz = null;
+    if (e.pointerType === 'touch' && !points.size && lt && t-lt.t < 350 && Math.hypot(e.clientX-lt.x, e.clientY-lt.y) < 40) { dz = {id: e.pointerId}; LASTTAP = null; }
     points.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if (e.pointerType === 'touch' && points.size === 1 && !dz) tapDown = {t, x:e.clientX, y:e.clientY};
     if (points.size === 2) { MAPTAP = null; MAPMOVED = true; changed = true; svg.classList.add('panning'); }
     rebase();
   });
@@ -2122,6 +2170,15 @@ function bindMapGestures() {
     if (points.size === 1 && !changed && Math.hypot(mid.x-b.mid.x, mid.y-b.mid.y) <= 5) return;
     e.preventDefault(); MAPTAP = null; MAPMOVED = true; changed = true; svg.classList.add('panning');
     try { svg.setPointerCapture(e.pointerId); } catch (_) {}
+    if (dz && dz.id === e.pointerId && points.size === 1) {
+      // One-finger zoom: drag down to zoom in, up to zoom out, anchored on the double-tap point.
+      dz.moved = true;
+      const startZoom = +svg.dataset.z + Math.log2(+svg.dataset.basew/b.vb[2]);
+      const scale = Math.max(2 ** (startZoom-22), Math.min(2 ** (startZoom-3), 2 ** (-(mid.y-b.mid.y)/100)));
+      const anchor = world(b.mid,b.matrix), v = b.vb;
+      svg.setAttribute('viewBox', `${anchor.x+(v[0]-anchor.x)*scale} ${anchor.y+(v[1]-anchor.y)*scale} ${v[2]*scale} ${v[3]*scale}`);
+      return;
+    }
     const dist = ps.length === 2 ? Math.hypot(ps[1].x-ps[0].x, ps[1].y-ps[0].y) : 0;
     let scale = b.distance && dist ? b.distance/dist : 1;
     const startZoom = +svg.dataset.z + Math.log2(+svg.dataset.basew/b.vb[2]);
@@ -2131,6 +2188,9 @@ function bindMapGestures() {
   }, {passive:false});
   function finish(e) {
     if (!points.delete(e.pointerId)) return;
+    if (dz && dz.id === e.pointerId) { if (dz.moved) DZ_UNTIL = performance.now()+500; dz = null; }
+    else if (e.type === 'pointerup' && e.pointerType === 'touch' && tapDown && !changed && !points.size && performance.now()-tapDown.t < 300) LASTTAP = tapDown;
+    tapDown = null;
     if (points.size) rebase(); else { baseline = null; svg.classList.remove('panning'); commit(); }
   }
   svg.addEventListener('pointerup', finish); svg.addEventListener('pointercancel', finish);
@@ -2147,7 +2207,7 @@ function bindMapGestures() {
     clearTimeout(MAP_WHEEL_TIMER);
     MAP_WHEEL_TIMER = setTimeout(() => { if (svg.isConnected && UI.tab === 'plan') renderPlan(); }, 120);
   }, {passive:false});
-  svg.addEventListener('dblclick', e => { e.preventDefault(); if(e.target.closest('[data-act="mapmark"]'))return; clearTimeout(MAP_WHEEL_TIMER); MAPTAP=null; PLANZOOM = 0; PLANPAN = {x:0,y:0}; renderPlan(); });
+  svg.addEventListener('dblclick', e => { e.preventDefault(); if(performance.now() < DZ_UNTIL)return; if(e.target.closest('[data-act="mapmark"]'))return; clearTimeout(MAP_WHEEL_TIMER); MAPTAP=null; PLANZOOM = 0; PLANPAN = {x:0,y:0}; renderPlan(); });
 }
 function routeMiles(codes) { const r = codes.map(cachePosition).filter(c => c && c.lat != null); let m = 0; for (let i = 1; i < r.length; i++) m += hav([r[i - 1].lat, r[i - 1].lon], [r[i].lat, r[i].lon]); return m; }
 function tripUndo(t,before,message){const id=t.id;toast(message,()=>{const trip=DB.trips.find(v=>v.id===id);if(!trip)return;trip.codes=before.filter(c=>C(c));save();render();toast('List change undone');});}
@@ -4142,6 +4202,7 @@ const repaintMapTheme=()=>{if(UI.tab==='plan')renderPlan();};
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',repaintMapTheme);
 new MutationObserver(repaintMapTheme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&UI.tab==='plan')refreshMapLocation();});
+loadFromIndexedDB();
 window.addEventListener('pageshow',e=>{if(e.persisted&&UI.tab==='plan')refreshMapLocation();});
 render();
 requestNearbyLocation();
